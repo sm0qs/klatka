@@ -1,0 +1,15 @@
+[package]
+name = "klatka"
+version = "0.1.0"
+license = "MIT"
+readme = "README.md"
+edition = "2024"
+authors = ["sm0qs"]
+
+[dependencies]
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true
