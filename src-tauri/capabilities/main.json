@@ -1,0 +1,7 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "main",
+	"description": "Lets the interface ask before the window closes",
+	"windows": ["main"],
+	"permissions": ["core:event:default", "core:window:allow-destroy"]
+}

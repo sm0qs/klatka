@@ -11,3 +11,6 @@ charset = utf-8
 
 [*.md]
 max_line_length = off
+
+[*.json]
+tab_width = 2

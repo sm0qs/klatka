@@ -1,5 +1,13 @@
-# Rust
-/target
+# Build artifacts
+/.build
+/result
+
+# Tauri
+/src-tauri/gen/schemas
+/src-tauri/icons
+
+# Frontend
+node_modules
 
 # Environment
 .direnv
