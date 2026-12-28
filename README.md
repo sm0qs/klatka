@@ -1,4 +1,4 @@
-# klatka
+# Klatka
 
 > [!WARNING]
 > This app is AI slop. It works for me, but I don't promise it will work for you. I haven't read the code and take no responsibility for it. Use at your own risk.

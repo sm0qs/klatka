@@ -1,16 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 	<defs>
-		<pattern id="perforation" width="64" height="288" x="18" y="112" patternUnits="userSpaceOnUse">
-			<rect width="28" height="28" rx="6" fill="#fafaf9" />
-			<rect y="260" width="28" height="28" rx="6" fill="#fafaf9" />
-		</pattern>
-		<linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
-			<stop offset="0" stop-color="#fbbf24" />
-			<stop offset="1" stop-color="#ea580c" />
+		<linearGradient id="film" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#3f3a37" />
+			<stop offset="1" stop-color="#1c1917" />
 		</linearGradient>
+		<linearGradient id="negative" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#7c2d12" />
+			<stop offset="1" stop-color="#c2410c" />
+		</linearGradient>
+		<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#38bdf8" />
+			<stop offset="1" stop-color="#fde68a" />
+		</linearGradient>
+		<clipPath id="photo">
+			<rect x="56" y="136" width="400" height="240" rx="20" />
+		</clipPath>
+		<clipPath id="scanned">
+			<rect x="56" y="136" width="200" height="240" />
+		</clipPath>
+		<g id="holes">
+			<rect x="64" width="48" height="40" rx="10" />
+			<rect x="148" width="48" height="40" rx="10" />
+			<rect x="232" width="48" height="40" rx="10" />
+			<rect x="316" width="48" height="40" rx="10" />
+			<rect x="400" width="48" height="40" rx="10" />
+		</g>
+		<path id="far" d="M56 326L160 222L236 298L324 196L456 330V376H56z" />
+		<path id="near" d="M56 352Q160 290 266 334T456 318V376H56z" />
 	</defs>
-	<rect y="88" width="512" height="336" rx="32" fill="#1c1917" />
-	<rect y="112" width="512" height="288" fill="url(#perforation)" />
-	<rect x="40" y="164" width="200" height="184" rx="12" fill="url(#frame)" />
-	<rect x="272" y="164" width="200" height="184" rx="12" fill="url(#frame)" />
+	<rect x="16" y="48" width="480" height="416" rx="56" fill="url(#film)" />
+	<use href="#holes" y="72" fill="#f5f5f4" />
+	<use href="#holes" y="400" fill="#f5f5f4" />
+	<g clip-path="url(#photo)">
+		<!-- Still a negative on the right, already a positive on the left -->
+		<rect x="56" y="136" width="400" height="240" fill="url(#negative)" />
+		<circle cx="256" cy="212" r="40" fill="#431407" />
+		<use href="#far" fill="#fb923c" />
+		<use href="#near" fill="#fed7aa" />
+		<g clip-path="url(#scanned)">
+			<rect x="56" y="136" width="400" height="240" fill="url(#sky)" />
+			<circle cx="256" cy="212" r="40" fill="#fffbeb" />
+			<use href="#far" fill="#0f766e" />
+			<use href="#near" fill="#134e4a" />
+		</g>
+	</g>
+	<rect x="249" y="120" width="14" height="272" rx="7" fill="#ffffff" />
 </svg>
