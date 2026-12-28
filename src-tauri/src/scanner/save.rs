@@ -7,9 +7,13 @@ use serde::Deserialize;
 use tiff::TiffResult;
 use tiff::encoder::colortype::{ColorType, Gray16, RGB16};
 use tiff::encoder::{Compression, DeflateLevel, Predictor, Rational, TiffEncoder};
-use tiff::tags::ResolutionUnit;
+use tiff::tags::{ResolutionUnit, Tag};
 
 use super::{Crop, Scan, luminance};
+
+/// The colour spaces the app shows RGB and gray pictures in.
+const SRGB: &[u8] = include_bytes!("../../profiles/sRGB-v2-magic.icc");
+const SGREY: &[u8] = include_bytes!("../../profiles/sGrey-v2-magic.icc");
 
 /// How a scan looks on screen, and so how it is saved.
 #[derive(Deserialize)]
@@ -61,10 +65,15 @@ pub fn save(scan: &Scan, frame: &Frame, film: Film, path: &Path) -> TiffResult<(
 	// Written aside first, so a failure doesn't ruin the file being replaced
 	let part = path.with_extension("part");
 	let size = (width as u32, height as u32);
+	let description = match film {
+		Film::Negative => "Colour negative",
+		Film::MonochromeNegative => "B&W negative",
+		_ => "Positive",
+	};
 	if tables.len() == 1 {
-		write::<Gray16>(&part, size, scan.resolution, &pixels)?;
+		write::<Gray16>(&part, size, scan, (description, SGREY), &pixels)?;
 	} else {
-		write::<RGB16>(&part, size, scan.resolution, &pixels)?;
+		write::<RGB16>(&part, size, scan, (description, SRGB), &pixels)?;
 	}
 	fs::rename(part, path)?;
 	Ok(())
@@ -92,7 +101,8 @@ fn table([low, high]: [u16; 2], film: Film) -> Vec<u16> {
 fn write<C: ColorType<Inner = u16>>(
 	path: &Path,
 	(width, height): (u32, u32),
-	resolution: u16,
+	scan: &Scan,
+	(description, profile): (&str, &[u8]),
 	pixels: &[u16],
 ) -> TiffResult<()> {
 	let mut file = BufWriter::new(File::create(path)?);
@@ -101,10 +111,21 @@ fn write<C: ColorType<Inner = u16>>(
 		.with_predictor(Predictor::Horizontal);
 	let mut image = tiff.new_image::<C>(width, height)?;
 	let dpi = Rational {
-		n: resolution.into(),
+		n: scan.resolution.into(),
 		d: 1,
 	};
 	image.resolution(ResolutionUnit::Inch, dpi);
+	let software = concat!("klatka ", env!("CARGO_PKG_VERSION"));
+	for (tag, text) in [
+		(Tag::Make, scan.make.as_str()),
+		(Tag::Model, &scan.model),
+		(Tag::Software, software),
+		(Tag::DateTime, &scan.time),
+		(Tag::ImageDescription, description),
+	] {
+		image.encoder().write_tag(tag, text)?;
+	}
+	image.encoder().write_tag(Tag::IccProfile, profile)?;
 	image.write_data(pixels)?;
 	file.flush()?;
 	file.get_ref().sync_all()?;
@@ -128,6 +149,9 @@ mod tests {
 			height: 3,
 			resolution: 4000,
 			pixels: (0..12).flat_map(samples).collect(),
+			make: "Nikon".into(),
+			model: "LS-50 ED".into(),
+			time: "2026:01:02 03:04:05".into(),
 		};
 		let levels = [1, 13000];
 		let table = table(levels, Film::Negative);
@@ -154,6 +178,8 @@ mod tests {
 
 			let mut file = Decoder::new(BufReader::new(File::open(&path).unwrap())).unwrap();
 			assert_eq!(file.dimensions().unwrap(), size, "{turns} turns");
+			assert_eq!(file.get_tag_u8_vec(Tag::IccProfile).unwrap(), SRGB);
+			assert_eq!(file.get_tag_ascii_string(Tag::Model).unwrap(), "LS-50 ED");
 			let DecodingResult::U16(pixels) = file.read_image().unwrap() else {
 				panic!("not 16-bit");
 			};

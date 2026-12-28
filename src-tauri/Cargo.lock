@@ -1781,6 +1781,7 @@ dependencies = [
 name = "klatka"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nkscan",
  "pollster",
  "serde",

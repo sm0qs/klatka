@@ -16,12 +16,15 @@ use nkscan::scan::window::Recipe;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
-use super::{Band, Connection, Failure, SCANS, Scan, loaded, open, rgb_planes};
+use super::edges::{self, PHOTO_HEIGHT, PHOTO_LENGTH};
+use super::{Band, Connection, Crop, Failure, SCANS, Scan, loaded, luminance, open, rgb_planes};
 
 /// Long enough for a full-resolution pass over the largest window, as nkscan allows.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(1800);
 /// The most pixels on the long edge of a scan's picture.
 const PICTURE_EDGE: usize = 1600;
+/// How much of a photo's size a suggested crop cuts off each side, so no border remains.
+const CROP_INSET: f64 = 0.003;
 
 /// Whether the running scan is to stop. Checked while image data is read, as the film must not be
 /// stopped mid-move.
@@ -102,6 +105,9 @@ pub async fn scan(
 		base_density: strip.base_density,
 		..Metering::new(film)
 	};
+	let identity = &session.capabilities().identity;
+	let make = identity.vendor.trim().to_owned();
+	let model = identity.product.trim().to_owned();
 	let mut samples = Samples::default();
 	let mut warnings = Vec::new();
 	let conditions = (film, resolution, clean);
@@ -163,7 +169,11 @@ pub async fn scan(
 			)));
 		}
 		if !pass.complete {
-			warnings.push(format!("Frame {}: the scan came back short", i + 1));
+			warnings.push(format!(
+				"Frame {}: the scan came back incomplete and was discarded; scan it again",
+				i + 1
+			));
+			continue;
 		}
 		samples.to_full_scale(pass.layout.sample_bits());
 		if clean {
@@ -173,8 +183,13 @@ pub async fn scan(
 				warnings.push(format!("Frame {}: dust not removed: {e}", i + 1));
 			}
 		}
-		let scan = full(&pass, &samples, resolution)?;
-		let picture = picture(&scan, &exposures);
+		let scan = Scan {
+			make: make.clone(),
+			model: model.clone(),
+			time: now(),
+			..full(&pass, &samples, resolution)?
+		};
+		let picture = picture(i, &scan, &exposures, &suggest_crop(&scan));
 		SCANS.lock().unwrap().insert(i, Arc::new(scan));
 		let _ = on_scanned.send(InvokeResponseBody::Raw(picture));
 	}
@@ -196,20 +211,77 @@ fn full(pass: &Pass, samples: &Samples, resolution: u16) -> Result<Scan, Failure
 		height: image.rows,
 		resolution,
 		pixels,
+		make: String::new(),
+		model: String::new(),
+		time: String::new(),
 	})
 }
 
-/// A scan averaged down to at most [`PICTURE_EDGE`]: little-endian width and height (u32), the
-/// exposures of red, green and blue (u32), then raw 16-bit RGB pixels row by row, the strip running left to right.
-fn picture(scan: &Scan, exposures: &Exposures) -> Vec<u8> {
+/// The local time now, as a TIFF DateTime.
+fn now() -> String {
+	// SAFETY: a zeroed `tm` is valid, and both pointers are to live locals
+	let tm = unsafe {
+		let time = libc::time(std::ptr::null_mut());
+		let mut tm: libc::tm = std::mem::zeroed();
+		libc::localtime_r(&time, &mut tm);
+		tm
+	};
+	format!(
+		"{:04}:{:02}:{:02} {:02}:{:02}:{:02}",
+		tm.tm_year + 1900,
+		tm.tm_mon + 1,
+		tm.tm_mday,
+		tm.tm_hour,
+		tm.tm_min,
+		tm.tm_sec
+	)
+}
+
+/// The crop around the photo in `scan`, whose width runs along the strip. An axis without clear
+/// edges gets a photo's size in the middle.
+// shortcut: only full 35 mm frames; half-frame and panoramic cameras need their own photo sizes
+fn suggest_crop(scan: &Scan) -> Crop {
+	let (columns, rows) = edges::profiles(scan.width, scan.height, |x, y| {
+		luminance(&scan.pixels[3 * (y * scan.width + x)..][..3])
+	});
+	let [(left, right), (top, bottom)] =
+		[(columns, PHOTO_LENGTH), (rows, PHOTO_HEIGHT)].map(|(profile, millimetres)| {
+			let size = profile.len() as f64;
+			let photo = millimetres / 25.4 * f64::from(scan.resolution);
+			let (start, end) = match edges::find(&profile, photo, 0..profile.len()) {
+				Some((start, end)) => (start as f64, end as f64),
+				None => ((size - photo) / 2.0, (size + photo) / 2.0),
+			};
+			let inset = CROP_INSET * photo;
+			(
+				((start + inset) / size).max(0.0),
+				((end - inset) / size).min(1.0),
+			)
+		});
+	Crop {
+		left,
+		top,
+		right,
+		bottom,
+	}
+}
+
+/// The scan of window `frame` averaged down to at most [`PICTURE_EDGE`]: little-endian window
+/// number, width and height (u32), the exposures of red, green and blue (u32), the suggested crop's
+/// left, top, right and bottom (f32), then raw 16-bit RGB pixels row by row, the strip running left
+/// to right.
+fn picture(frame: usize, scan: &Scan, exposures: &Exposures, crop: &Crop) -> Vec<u8> {
 	let k = scan.width.max(scan.height).div_ceil(PICTURE_EDGE).max(1);
 	let (width, height) = (scan.width / k, scan.height / k);
-	let mut out = Vec::with_capacity(20 + width * height * 6);
-	for value in [width, height] {
+	let mut out = Vec::with_capacity(40 + width * height * 6);
+	for value in [frame, width, height] {
 		out.extend_from_slice(&(value as u32).to_le_bytes());
 	}
 	for band in [Band::Red, Band::Green, Band::Blue] {
 		out.extend_from_slice(&exposures.get(band).unwrap_or(0).to_le_bytes());
+	}
+	for share in [crop.left, crop.top, crop.right, crop.bottom] {
+		out.extend_from_slice(&(share as f32).to_le_bytes());
 	}
 	for row in 0..height {
 		for col in 0..width {
@@ -228,4 +300,35 @@ fn picture(scan: &Scan, exposures: &Exposures) -> Vec<u8> {
 		}
 	}
 	out
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn suggests_crop_around_photo() {
+		// At 100 dpi a photo is about 142 by 94 pixels; here it lies off centre along the strip,
+		// and fills the whole height
+		let (width, height) = (150, 94);
+		let pixels = (0..width * height)
+			.flat_map(|i| {
+				let photo = (6..147).contains(&(i % width));
+				[if photo { 10000 } else { 40000 }; 3]
+			})
+			.collect();
+		let scan = Scan {
+			width,
+			height,
+			resolution: 100,
+			pixels,
+			make: String::new(),
+			model: String::new(),
+			time: String::new(),
+		};
+		let crop = suggest_crop(&scan);
+		let close = |share: f64, pixel: f64, size: usize| (share * size as f64 - pixel).abs() < 1.0;
+		assert!(close(crop.left, 6.0, width) && close(crop.right, 147.0, width));
+		assert!(close(crop.top, 0.0, height) && close(crop.bottom, 94.0, height));
+	}
 }

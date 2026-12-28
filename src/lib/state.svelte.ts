@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type Film, type Picture, render } from "./film";
+import { type Film, type Picture, pool, render } from "./film";
 
 interface Status {
 	connected: boolean;
@@ -193,14 +193,11 @@ class App {
 	levels(i: number) {
 		const scan = this.scans[i];
 		if (!scan?.levels || !this.shared) return scan?.levels;
-		const all = [i, ...this.scanned].flatMap((j) => {
+		const all = this.scanned.flatMap((j) => {
 			const { levels, exposures } = this.scans[j]!;
 			return levels && exposures === scan.exposures ? [levels] : [];
 		});
-		return scan.levels.map((_, c): [number, number] => [
-			Math.min(...all.map((levels) => levels[c][0])),
-			Math.max(...all.map((levels) => levels[c][1])),
-		]);
+		return pool(scan.levels, all);
 	}
 
 	/** Whether window `i`'s focus point was changed since its scan. */
@@ -313,22 +310,23 @@ class App {
 		this.error = "";
 		this.queue = frames;
 		this.progress = null;
-		let done = 0;
-		const focus = frames.map((i) => this.focus[i]);
+		const focus = [...this.focus];
 		const onScanned = new Channel<ArrayBuffer>();
 		onScanned.onmessage = (buffer) => {
 			const view = new DataView(buffer);
-			const [width, height, ...exposures] = [0, 4, 8, 12, 16].map((i) => view.getUint32(i, true));
-			const i = done++;
-			const frame = frames[i];
+			const u32 = (i: number) => view.getUint32(4 * i, true);
+			const [frame, width, height, ...exposures] = [0, 1, 2, 3, 4, 5].map(u32);
+			const [left, top, right, bottom] = [6, 7, 8, 9].map((i) => view.getFloat32(4 * i, true));
 			this.saved[frame] = undefined;
 			this.scans[frame] = {
 				width,
 				height,
-				pixels: new Uint16Array(buffer, 20),
+				pixels: new Uint16Array(buffer, 40),
 				exposures: exposures.join(),
-				focus: focus[i],
+				focus: focus[frame],
 			};
+			// A crop the user has corrected stays
+			this.crops[frame] ??= { left, top, right, bottom };
 			this.measure(frame);
 		};
 		const onProgress = new Channel<Progress>((progress) => (this.progress = progress));
@@ -336,7 +334,7 @@ class App {
 			const warnings = await invoke<string[]>("scan", {
 				starts: this.#entries(),
 				frames,
-				focus: focus.map((point) => point ?? MIDDLE),
+				focus: frames.map((i) => focus[i] ?? MIDDLE),
 				film: this.film,
 				resolution: this.resolution,
 				clean: this.clean && this.film !== "mono",

@@ -1,4 +1,5 @@
 pub mod commands;
+mod edges;
 mod preview;
 mod save;
 mod scan;
@@ -39,7 +40,15 @@ struct Scan {
 	/// In dpi.
 	resolution: u16,
 	pixels: Vec<u16>,
+	/// The scanner's vendor and product names.
+	make: String,
+	model: String,
+	/// When it was scanned, as a TIFF DateTime.
+	time: String,
 }
+
+/// The share of samples left out at each end of the levels, as `CLIP` in src/lib/film.ts.
+const CLIP: f64 = 0.001;
 
 /// The part of a scan to keep, as shares of its width and height, before turning.
 #[derive(Deserialize)]
@@ -62,20 +71,37 @@ impl Scan {
 		]
 	}
 
-	/// The lowest and highest sample of red, green, blue and [`luminance`] within `crop`.
+	/// The darkest and brightest samples of red, green, blue and [`luminance`] within `crop`,
+	/// leaving out [`CLIP`] of them at each end and the crop's outermost 2% on each side.
 	fn levels(&self, crop: &Crop) -> [[u16; 2]; 4] {
 		let [left, top, right, bottom] = self.edges(crop);
-		let mut levels = [[u16::MAX, 0]; 4];
+		let (x, y) = ((right - left) / 50, (bottom - top) / 50);
+		let [left, top, right, bottom] = [left + x, top + y, right - x, bottom - y];
+		let mut histograms = vec![[0usize; 4]; 1 << 16];
 		for row in top..bottom {
 			let line = &self.pixels[3 * row * self.width..][3 * left..3 * right];
 			for pixel in line.chunks_exact(3) {
 				let samples = [pixel[0], pixel[1], pixel[2], luminance(pixel)];
-				for (level, v) in levels.iter_mut().zip(samples) {
-					*level = [level[0].min(v), level[1].max(v)];
+				for (c, v) in samples.into_iter().enumerate() {
+					histograms[usize::from(v)][c] += 1;
 				}
 			}
 		}
-		levels
+		let clip = ((right - left) * (bottom - top)) as f64 * CLIP;
+		std::array::from_fn(|c| {
+			// The first value at which more than `clip` samples are passed
+			let end = |values: &mut dyn Iterator<Item = usize>| {
+				let mut sum = 0;
+				for v in values {
+					sum += histograms[v][c];
+					if sum as f64 > clip {
+						return v as u16;
+					}
+				}
+				0
+			};
+			[end(&mut (0..1 << 16)), end(&mut (0..1 << 16).rev())]
+		})
 	}
 }
 
@@ -163,5 +189,41 @@ fn rgb_planes(pass: &Pass) -> Result<[usize; 3], Failure> {
 	match (find(Band::Red), find(Band::Green), find(Band::Blue)) {
 		(Some(r), Some(g), Some(b)) => Ok([r, g, b]),
 		_ => Err("The scan has no RGB channels".into()),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn levels_ignore_hot_pixels() {
+		let mut pixels: Vec<u16> = (0..100 * 100)
+			.flat_map(|i| [if i % 2 == 0 { 1000 } else { 2000 }; 3])
+			.collect();
+		for (i, v) in [(5050, 0), (5151, u16::MAX)] {
+			pixels[3 * i..][..3].fill(v);
+		}
+		// The outermost 2% are left out too
+		pixels[..3 * 200].fill(60000);
+		let scan = Scan {
+			width: 100,
+			height: 100,
+			resolution: 4000,
+			pixels,
+			make: String::new(),
+			model: String::new(),
+			time: String::new(),
+		};
+		let whole = Crop {
+			left: 0.0,
+			top: 0.0,
+			right: 1.0,
+			bottom: 1.0,
+		};
+		let levels = scan.levels(&whole);
+		assert_eq!(levels[..3], [[1000, 2000]; 3]);
+		// Luminance rounds down
+		assert!(levels[3][0].abs_diff(1000) <= 1 && levels[3][1].abs_diff(2000) <= 1);
 	}
 }
