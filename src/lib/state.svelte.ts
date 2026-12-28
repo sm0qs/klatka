@@ -89,9 +89,9 @@ class App {
 	/** The look each window's scan was last saved with. */
 	saved = $state<(string | undefined)[]>([]);
 	/** The strip's place in the albums, which names its files. */
-	album = $state("");
-	page = $state("");
-	row = $state<number | null>(null);
+	name = $state("");
+	page = $state<number | null>(1);
+	row = $state<number | null>(1);
 	saving = $state(false);
 	ejecting = $state(false);
 	/** What the user is being asked, and where the answer goes. */
@@ -109,6 +109,11 @@ class App {
 
 	/** The looks of the windows being saved. */
 	#pending: string[] = [];
+	/**
+	 * Where the loaded strip's files were saved or are being saved, and where its leaving moved
+	 * the next one.
+	 */
+	#strip: { places: string[]; next?: string } = { places: [] };
 	/** Whether a poll is running, so polls don't overlap. */
 	#polling = false;
 	/** Whether the loaded strip was previewed, so each insertion is previewed once. */
@@ -154,8 +159,12 @@ class App {
 				this.crops = [];
 				this.focus = [];
 				this.saved = [];
-				// The next strip lies in another row
-				if (this.#previewed) this.row = null;
+				// The next strip lies in the next row, unless this one wasn't saved in this one
+				if (this.#strip.places.includes(this.#place())) {
+					this.row!++;
+					this.#strip.next = this.#place();
+				}
+				this.#strip = { places: [] };
 				this.selected = 0;
 				this.#previewed = false;
 			} else if (!this.#previewed) {
@@ -170,6 +179,11 @@ class App {
 			this.#polling = false;
 			this.previewing = false;
 		}
+	}
+
+	/** Where the next save puts its files. */
+	#place() {
+		return JSON.stringify([this.name.trim(), this.page, this.row]);
 	}
 
 	/** Shows the window `by` places further. */
@@ -391,15 +405,17 @@ class App {
 	save = async () => {
 		this.saving = true;
 		this.saveError = "";
+		const [strip, place] = [this.#strip, this.#place()];
+		const where = { name: this.name.trim(), page: this.page, row: this.row };
+		strip.places.push(place);
+		let written = false;
 		try {
 			// The last crop may not be measured yet
 			await Promise.all(this.cropped.map((i) => this.measure(i)));
 			const looks = this.cropped.map((i) => [i, this.scans[i], this.#look(i)] as const);
 			for (const [i, , look] of looks) this.#pending[i] = look;
 			const request = {
-				album: this.album.trim(),
-				page: this.page.trim(),
-				row: this.row,
+				...where,
 				film: this.film,
 				frames: this.cropped.map((i) => ({
 					index: i,
@@ -418,9 +434,15 @@ class App {
 				// It may have been rescanned meanwhile
 				if (this.scans[i] === scan) this.saved[i] = look;
 			}
+			written = looks.length > 0;
 		} catch (e) {
 			this.saveError = `Saving failed: ${e}`;
 		} finally {
+			if (!written) {
+				strip.places.splice(strip.places.indexOf(place), 1);
+				// The strip may have left while this was running
+				if (!strip.places.includes(place) && strip.next === this.#place()) this.row!--;
+			}
 			this.saving = false;
 			this.#pending = [];
 		}

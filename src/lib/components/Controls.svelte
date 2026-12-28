@@ -94,12 +94,18 @@
 
 	<section class="actions">
 		<label class="wide">
-			Album
-			<input bind:value={app.album} placeholder="NR" />
+			Name
+			<input bind:value={app.name} placeholder="NR" />
 		</label>
 		<label>
 			Page
-			<input bind:value={app.page} placeholder="001" />
+			<input
+				type="number"
+				min="0"
+				max="999"
+				bind:value={app.page}
+				oninput={() => (app.row = 1)}
+			/>
 		</label>
 		<label>
 			Row
@@ -109,8 +115,8 @@
 			class="primary wide"
 			onclick={app.save}
 			disabled={!app.cropped.length ||
-				!app.album.trim() ||
-				!app.page.trim() ||
+				!app.name.trim() ||
+				app.page === null ||
 				!app.row ||
 				app.saving ||
 				app.ejecting}

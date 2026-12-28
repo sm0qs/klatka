@@ -106,31 +106,32 @@ pub async fn measure(index: usize, crop: Crop) -> Result<[[u16; 2]; 4], String> 
 		.map_err(|e| e.to_string())
 }
 
-/// Saves the scans of `frames` as `album/page/row/album_page_row-frame.tiff` in `klatka` in the
-/// pictures directory, without waiting for the scanner. Unless told to `replace` files, saves
-/// nothing when some exist and answers their names.
+/// Saves the scans of `frames` as `name-page/name-page_Rrow_Fframe.tiff`, the page in three
+/// digits, in `klatka` in the pictures directory, without waiting for the scanner. Unless told to
+/// `replace` files, saves nothing when some exist and answers their names.
 #[tauri::command]
 pub async fn save(
 	app: AppHandle,
-	album: String,
-	page: String,
+	name: String,
+	page: u32,
 	row: u32,
 	film: String,
 	frames: Vec<saving::Frame>,
 	replace: bool,
 ) -> Result<Vec<String>, String> {
 	let film: Film = film.parse()?;
-	if [&album, &page]
-		.iter()
-		.any(|name| name.contains('/') || name.starts_with('.'))
-	{
-		return Err("The album and page can't contain a slash or start with a dot".into());
+	if name.contains('/') || name.starts_with('.') {
+		return Err("The name can't contain a slash or start with a dot".into());
 	}
+	if page > 999 {
+		return Err("The page number must be from 0 to 999".into());
+	}
+	let page = format!("{name}-{page:03}");
 	let pictures = app.path().picture_dir().map_err(|e| e.to_string())?;
-	let folder = pictures.join(format!("klatka/{album}/{page}/{row}"));
+	let folder = pictures.join(format!("klatka/{page}"));
 	let names: Vec<_> = frames
 		.iter()
-		.map(|frame| format!("{album}_{page}_{row}-{}.tiff", frame.index + 1))
+		.map(|frame| format!("{page}_R{row}_F{}.tiff", frame.index + 1))
 		.collect();
 	if !replace {
 		let existing: Vec<_> = names
