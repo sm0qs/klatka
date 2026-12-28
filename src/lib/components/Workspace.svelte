@@ -37,19 +37,20 @@
 	}
 
 	/** Where the running drag started, and where the window started then. */
-	let grab = { x: 0, y: 0, start: 0 };
+	let grab = { x: 0, y: 0, start: 0, frame: 0 };
 
 	function press(e: PointerEvent & { currentTarget: SVGSVGElement }) {
 		if (!strip) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
-		grab = { x: e.clientX, y: e.clientY, start: strip.starts[app.selected] };
+		grab = { x: e.clientX, y: e.clientY, start: strip.starts[app.selected], frame: app.selected };
+		app.beginEdit("move", grab.frame);
 	}
 
 	/** Pulls the strip along under the window. */
 	function drag(e: PointerEvent & { currentTarget: SVGSVGElement }) {
 		if (!strip || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
 		const [pulled] = dragged(e, grab, { width: strip.length, height: strip.height }, turns);
-		app.moveTo(grab.start - pulled);
+		app.moveTo(grab.start - pulled, grab.frame);
 	}
 </script>
 
@@ -87,6 +88,7 @@
 					aria-label="Frame {app.selected + 1} preview"
 					onpointerdown={press}
 					onpointermove={drag}
+					onlostpointercapture={() => app.endEdit()}
 				>
 					<!-- The nested svg clips the strip to the window -->
 					<svg
@@ -98,6 +100,8 @@
 					</svg>
 					<FocusPoint width={strip.length} height={strip.height} {turns} />
 				</svg>
+			{:else if app.status?.connected && !app.status.loaded}
+				<p>Insert the strip into the SA-21, shiny side up, and push it in slightly.</p>
 			{:else}
 				<p>The frames appear here after the preview.</p>
 			{/if}
@@ -136,7 +140,12 @@
 		flex: 1;
 		min-height: 0;
 		overflow: auto;
+		scrollbar-width: none;
 		background: var(--canvas);
+	}
+
+	.view::-webkit-scrollbar {
+		display: none;
 	}
 
 	.zoomed {

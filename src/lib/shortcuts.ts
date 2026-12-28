@@ -11,12 +11,18 @@ const actions: Record<string, () => void> = {
 	x: () => app.toggle(),
 	r: () => app.rotate(1),
 	"shift+r": () => app.rotate(-1),
+	s: () => app.scan(),
 	e: () => app.eject(),
 	escape: () => app.cancel(),
 	c: () => (app.film = FILMS[(FILMS.indexOf(app.film) + 1) % FILMS.length]),
 };
 
 export function shortcut(e: KeyboardEvent) {
+	if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+		e.preventDefault();
+		if (!e.repeat) app.undo();
+		return;
+	}
 	if (e.ctrlKey || e.altKey || e.metaKey) return;
 	const action = actions[(e.shiftKey ? "shift+" : "") + e.key.toLowerCase()];
 	if (!action) return;

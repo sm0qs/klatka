@@ -21,13 +21,6 @@
 				<span class={["dot", { on: app.status.loaded }]}></span>
 				{app.status.loaded ? "Film loaded" : "No film loaded"}
 			</p>
-			{#if !app.status.loaded}
-				<p class="hint">
-					Insert the strip into the SA-21 slot with the shiny (base) side up and the matte
-					(emulsion) side down. Hold it lightly by the edges and push it in a short way; the
-					adapter pulls it in automatically. Wait until the status LED stops blinking.
-				</p>
-			{/if}
 		{/if}
 	</section>
 
@@ -56,30 +49,26 @@
 			/>
 			Remove dust
 		</label>
-		<label class="check">
-			<input type="checkbox" bind:checked={app.shared} />
-			Match colours across frames
-		</label>
 	</section>
 
 	<section class="actions">
 		<button
-			class="primary wide"
+			class={["scan", { wide: !app.changed.length || !app.scans.some(Boolean) }]}
+			title="S"
 			onclick={app.scan}
-			disabled={!app.enabled.length || app.scanning || app.ejecting}
+			disabled={!app.status?.loaded || !app.enabled.length || app.scanning || app.ejecting}
 		>
 			Scan
 		</button>
-		<button
-			class="wide"
-			onclick={app.rescan}
-			disabled={!app.changed.length ||
-				!app.scans.some(Boolean) ||
-				app.scanning ||
-				app.ejecting}
-		>
-			Rescan changed
-		</button>
+		{#if app.changed.length && app.scans.some(Boolean)}
+			<button
+				class="rescan"
+				onclick={app.rescan}
+				disabled={!app.status?.loaded || app.scanning || app.ejecting}
+			>
+				Rescan changed
+			</button>
+		{/if}
 		<button title="Esc" onclick={app.cancel} disabled={!app.scanning || app.cancelling}>
 			{app.cancelling ? "Cancelling…" : "Cancel"}
 		</button>
@@ -90,15 +79,18 @@
 		>
 			Eject
 		</button>
+		<button class="wide" title="Ctrl+Z / ⌘Z" onclick={() => app.undo()} disabled={!app.canUndo}>
+			Undo
+		</button>
 	</section>
 
 	<section class="actions">
-		<label class="wide">
-			Name
+		<label>
+			Page prefix
 			<input bind:value={app.name} placeholder="NR" />
 		</label>
 		<label>
-			Page
+			Page number
 			<input
 				type="number"
 				min="0"
@@ -107,7 +99,11 @@
 				oninput={() => (app.row = 1)}
 			/>
 		</label>
-		<label>
+		<label class="wide">
+			Film stock
+			<input bind:value={app.filmStock} placeholder="AGFA XRG 100" />
+		</label>
+		<label class="wide">
 			Row
 			<input type="number" min="1" bind:value={app.row} />
 		</label>
@@ -163,11 +159,6 @@
 		background: var(--good);
 	}
 
-	.hint {
-		color: var(--muted);
-		line-height: 1.4;
-	}
-
 	label {
 		display: grid;
 		gap: 0.25rem;
@@ -189,5 +180,22 @@
 
 	.wide {
 		grid-column: span 2;
+	}
+
+	.scan,
+	.rescan {
+		font-weight: 600;
+	}
+
+	.scan {
+		border-color: var(--scan-bg);
+		background: var(--scan-bg);
+		color: var(--scan-text);
+	}
+
+	.rescan {
+		border-color: var(--rescan-bg);
+		background: var(--rescan-bg);
+		color: var(--rescan-text);
 	}
 </style>

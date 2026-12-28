@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use nkscan::protocol::data::{BoundaryType2, Rect};
 use nkscan::protocol::decode::Samples;
-use nkscan::scan::autoexpose::Exposures;
 use nkscan::scan::boundary::perforation::record_at;
 use nkscan::scan::clean::clean_frame;
 use nkscan::scan::focus::{Focus, Focused};
@@ -17,7 +16,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use super::edges::{self, PHOTO_HEIGHT, PHOTO_LENGTH};
-use super::{Band, Connection, Crop, Failure, SCANS, Scan, loaded, luminance, open, rgb_planes};
+use super::{Connection, Crop, Failure, SCANS, Scan, loaded, luminance, open, rgb_planes};
 
 /// Long enough for a full-resolution pass over the largest window, as nkscan allows.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -189,7 +188,7 @@ pub async fn scan(
 			time: now(),
 			..full(&pass, &samples, resolution)?
 		};
-		let picture = picture(i, &scan, &exposures, &suggest_crop(&scan));
+		let picture = picture(i, &scan, &suggest_crop(&scan));
 		SCANS.lock().unwrap().insert(i, Arc::new(scan));
 		let _ = on_scanned.send(InvokeResponseBody::Raw(picture));
 	}
@@ -267,18 +266,14 @@ fn suggest_crop(scan: &Scan) -> Crop {
 }
 
 /// The scan of window `frame` averaged down to at most [`PICTURE_EDGE`]: little-endian window
-/// number, width and height (u32), the exposures of red, green and blue (u32), the suggested crop's
-/// left, top, right and bottom (f32), then raw 16-bit RGB pixels row by row, the strip running left
-/// to right.
-fn picture(frame: usize, scan: &Scan, exposures: &Exposures, crop: &Crop) -> Vec<u8> {
+/// number, width and height (u32), the suggested crop's left, top, right and bottom (f32), then raw
+/// 16-bit RGB pixels row by row, the strip running left to right.
+fn picture(frame: usize, scan: &Scan, crop: &Crop) -> Vec<u8> {
 	let k = scan.width.max(scan.height).div_ceil(PICTURE_EDGE).max(1);
 	let (width, height) = (scan.width / k, scan.height / k);
-	let mut out = Vec::with_capacity(40 + width * height * 6);
+	let mut out = Vec::with_capacity(28 + width * height * 6);
 	for value in [frame, width, height] {
 		out.extend_from_slice(&(value as u32).to_le_bytes());
-	}
-	for band in [Band::Red, Band::Green, Band::Blue] {
-		out.extend_from_slice(&exposures.get(band).unwrap_or(0).to_le_bytes());
 	}
 	for share in [crop.left, crop.top, crop.right, crop.bottom] {
 		out.extend_from_slice(&(share as f32).to_le_bytes());

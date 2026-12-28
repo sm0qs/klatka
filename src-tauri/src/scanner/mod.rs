@@ -29,8 +29,8 @@ struct Connection {
 	strip: Option<Strip>,
 }
 
-/// The last scan of each window, by its number (from 0); dropped once the strip is out. Kept apart
-/// from the [`Connection`], so scans can be saved while the scanner works.
+/// The last scan of each window, by its number (from 0); kept until the next strip is previewed.
+/// Kept apart from the [`Connection`], so scans can be saved while the scanner works.
 static SCANS: Mutex<BTreeMap<usize, Arc<Scan>>> = Mutex::new(BTreeMap::new());
 
 /// A scan at full resolution: raw 16-bit RGB pixels row by row, the strip running left to right.

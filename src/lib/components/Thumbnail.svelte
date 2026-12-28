@@ -14,7 +14,8 @@
 		<rect
 			class={{
 				selected: i === app.selected,
-				scanned: thumbnail.enabled[i] && app.scans[i],
+				unchanged: thumbnail.enabled[i] && app.scans[i] && !app.refocused(i),
+				changed: thumbnail.enabled[i] && (!app.scans[i] || app.refocused(i)),
 				off: !thumbnail.enabled[i],
 			}}
 			x={start}
@@ -43,18 +44,18 @@
 		cursor: pointer;
 	}
 
-	rect:hover,
-	rect.selected {
-		fill: var(--accent-soft);
+	rect.changed {
+		stroke: var(--warning);
 	}
 
-	rect.scanned {
+	rect.unchanged {
 		stroke: var(--good);
 	}
 
-	rect.scanned.selected,
-	rect.scanned:hover {
-		fill: color-mix(in srgb, var(--good) 25%, transparent);
+	rect:hover,
+	rect.selected {
+		fill: var(--accent-soft);
+		stroke: var(--accent);
 	}
 
 	rect.off {

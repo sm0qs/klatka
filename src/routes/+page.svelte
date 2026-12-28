@@ -31,6 +31,11 @@
 		--accent-soft: rgb(10 102 216 / 0.15);
 		--good: #1e8e3e;
 		--bad: #d0312d;
+		--warning: #c77b00;
+		--scan-bg: #18733a;
+		--scan-text: #fff;
+		--rescan-bg: #f0ad3d;
+		--rescan-text: #271900;
 	}
 
 	@media (prefers-color-scheme: dark) {
@@ -45,6 +50,11 @@
 			--accent-soft: rgb(76 155 255 / 0.2);
 			--good: #4cc16b;
 			--bad: #ff6b63;
+			--warning: #f2b84b;
+			--scan-bg: #4cc16b;
+			--scan-text: #102b18;
+			--rescan-bg: #f2b84b;
+			--rescan-text: #2a1b00;
 		}
 	}
 
@@ -55,6 +65,11 @@
 		color: var(--text);
 		font-family: system-ui, sans-serif;
 		font-size: 14px;
+	}
+
+	:global(*) {
+		user-select: none;
+		-webkit-user-select: none;
 	}
 
 	:global(button, select, input) {

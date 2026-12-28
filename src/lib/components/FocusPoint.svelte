@@ -7,11 +7,14 @@
 	const radius = $derived(width / 50);
 
 	let picture: SVGRectElement;
+	let frame = 0;
 
 	function press(e: PointerEvent & { currentTarget: SVGElement }) {
 		// Keeps the strip from being dragged along
 		e.stopPropagation();
 		e.currentTarget.setPointerCapture(e.pointerId);
+		frame = app.selected;
+		app.beginEdit("focus", frame);
 	}
 
 	function drag(e: PointerEvent & { currentTarget: SVGElement }) {
@@ -26,7 +29,7 @@
 			[1 - x, 1 - y],
 			[1 - y, x],
 		];
-		app.focus[app.selected] = points[((turns % 4) + 4) % 4];
+		app.focus[frame] = points[((turns % 4) + 4) % 4];
 	}
 </script>
 
@@ -39,6 +42,7 @@
 		role="presentation"
 		onpointerdown={press}
 		onpointermove={drag}
+		onlostpointercapture={() => app.endEdit()}
 	/>
 </svg>
 

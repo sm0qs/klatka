@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type Film, type Picture, pool, render } from "./film";
+import { type Film, type Picture, render } from "./film";
 
 interface Status {
 	connected: boolean;
@@ -39,11 +39,26 @@ export type Point = [number, number];
 
 /** A window's scan, downscaled. */
 interface Scan extends Picture {
-	/** The red, green and blue exposures; only scans with the same ones can share levels. */
-	exposures: string;
 	/** Where it was focused; the middle if missing. */
 	focus?: Point;
 }
+
+type EditKind = "crop" | "focus" | "move" | "rotate" | "toggle";
+
+type ManualEdit =
+	| { kind: "crop"; frame: number; crop: Crop | undefined }
+	| { kind: "focus"; frame: number; focus: Point | undefined }
+	| {
+			kind: "move";
+			frame: number;
+			thumbnail: Thumbnail;
+			start: number;
+			scan: Scan | null;
+			crop: Crop | undefined;
+			focus: Point | undefined;
+	  }
+	| { kind: "rotate"; frame: number; turns: number | undefined }
+	| { kind: "toggle"; frame: number; thumbnail: Thumbnail; enabled: boolean };
 
 export const MIDDLE: Point = [0.5, 0.5];
 
@@ -76,8 +91,6 @@ class App {
 	clean = $state(true);
 	/** Sets how scans are metered, and how all pictures are shown, also those already taken. */
 	film = $state<Film>("negative");
-	/** Whether all scans are shown and saved with common levels, so their colours match. */
-	shared = $state(true);
 	/** Each window's scan; `null` once the window has moved since. */
 	scans = $state<(Scan | null)[]>([]);
 	/** How far each window's picture is turned on screen, in clockwise quarter turns. */
@@ -90,6 +103,7 @@ class App {
 	saved = $state<(string | undefined)[]>([]);
 	/** The strip's place in the albums, which names its files. */
 	name = $state("");
+	filmStock = $state("");
 	page = $state<number | null>(1);
 	row = $state<number | null>(1);
 	saving = $state(false);
@@ -101,6 +115,7 @@ class App {
 	error = $state("");
 	/** Why the last save failed; kept until the next one, as the scans may be gone by then. */
 	saveError = $state("");
+	canUndo = $state(false);
 
 	/** The strip as an image URL. */
 	stripUrl = $derived(this.thumbnail && render(this.thumbnail, this.film));
@@ -120,6 +135,133 @@ class App {
 	#previewed = false;
 	/** Whether the app is ejecting the strip before it closes. */
 	#closing = false;
+	#editBefore: ManualEdit | null = null;
+	#undo: ManualEdit | null = null;
+
+	#snapshot(kind: EditKind, frame: number): ManualEdit | null {
+		const thumbnail = this.thumbnail;
+		switch (kind) {
+			case "crop":
+				return { kind, frame, crop: this.crops[frame] && { ...this.crops[frame] } };
+			case "focus":
+				return {
+					kind,
+					frame,
+					focus: this.focus[frame] ? ([...this.focus[frame]!] as Point) : undefined,
+				};
+			case "move":
+				if (!thumbnail) return null;
+				return {
+					kind,
+					frame,
+					thumbnail,
+					start: thumbnail.starts[frame],
+					scan: this.scans[frame],
+					crop: this.crops[frame] && { ...this.crops[frame] },
+					focus: this.focus[frame] ? ([...this.focus[frame]!] as Point) : undefined,
+				};
+			case "rotate":
+				return { kind, frame, turns: this.turns[frame] };
+			case "toggle":
+				if (!thumbnail) return null;
+				return { kind, frame, thumbnail, enabled: thumbnail.enabled[frame] };
+		}
+	}
+
+	beginEdit(kind: EditKind, frame: number) {
+		if (!this.#editBefore) this.#editBefore = this.#snapshot(kind, frame);
+	}
+
+	endEdit() {
+		const before = this.#editBefore;
+		this.#editBefore = null;
+		if (!before) return;
+		const frame = before.frame;
+		const sameCrop = (a: Crop | undefined, b: Crop | undefined) =>
+			(!a && !b) ||
+			(!!a &&
+				!!b &&
+				a.left === b.left &&
+				a.top === b.top &&
+				a.right === b.right &&
+				a.bottom === b.bottom);
+		const samePoint = (a: Point | undefined, b: Point | undefined) =>
+			(!a && !b) || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
+		let changed = false;
+		switch (before.kind) {
+			case "crop":
+				changed = !sameCrop(before.crop, this.crops[frame]);
+				break;
+			case "focus":
+				changed = !samePoint(before.focus, this.focus[frame]);
+				break;
+			case "move":
+				changed =
+					this.thumbnail === before.thumbnail && before.start !== before.thumbnail.starts[frame];
+				break;
+			case "rotate":
+				changed = (before.turns ?? 0) !== (this.turns[frame] ?? 0);
+				break;
+			case "toggle":
+				changed =
+					this.thumbnail === before.thumbnail && before.enabled !== before.thumbnail.enabled[frame];
+				break;
+		}
+		if (!changed) return;
+		this.#undo = before;
+		this.canUndo = true;
+	}
+
+	edit(kind: EditKind, frame: number, action: () => void) {
+		this.beginEdit(kind, frame);
+		try {
+			action();
+		} finally {
+			this.endEdit();
+		}
+	}
+
+	clearUndo() {
+		this.#editBefore = null;
+		this.#undo = null;
+		this.canUndo = false;
+	}
+
+	undo() {
+		const previous = this.#undo;
+		if (!previous) return;
+		const { frame } = previous;
+		switch (previous.kind) {
+			case "crop":
+				this.crops[frame] = previous.crop;
+				this.measure(frame);
+				break;
+			case "focus":
+				this.focus[frame] = previous.focus;
+				break;
+			case "move":
+				if (this.thumbnail === previous.thumbnail) {
+					if (this.scans[frame] !== null && this.scans[frame] !== previous.scan) {
+						this.clearUndo();
+					return;
+					}
+					previous.thumbnail.starts[frame] = previous.start;
+					this.scans[frame] = previous.scan;
+					this.crops[frame] = previous.crop;
+					this.focus[frame] = previous.focus;
+					this.measure(frame);
+				}
+				break;
+			case "rotate":
+				this.turns[frame] = previous.turns ?? 0;
+				break;
+			case "toggle":
+				if (this.thumbnail === previous.thumbnail) previous.thumbnail.enabled[frame] = previous.enabled;
+				break;
+		}
+		this.#undo = null;
+		this.canUndo = false;
+	}
 
 	/**
 	 * Polls the scanner, previewing a newly inserted strip, and ejects the strip when the window
@@ -153,25 +295,26 @@ class App {
 			// The strip may still be in a scanner that lost its connection
 			if (!this.status.connected) return;
 			if (!this.status.loaded) {
-				this.thumbnail = null;
-				this.scans = [];
-				this.turns = [];
-				this.crops = [];
-				this.focus = [];
-				this.saved = [];
 				// The next strip lies in the next row, unless this one wasn't saved in this one
 				if (this.#strip.places.includes(this.#place())) {
 					this.row!++;
 					this.#strip.next = this.#place();
 				}
 				this.#strip = { places: [] };
-				this.selected = 0;
 				this.#previewed = false;
 			} else if (!this.#previewed) {
-				this.#previewed = true;
+				this.clearUndo();
+				this.thumbnail = null;
+				this.scans = [];
+				this.turns = [];
+				this.crops = [];
+				this.focus = [];
+				this.saved = [];
+				this.selected = 0;
 				this.previewing = true;
 				this.error = "";
 				this.thumbnail = thumbnail(await invoke<ArrayBuffer>("preview", { film: this.film }));
+				this.#previewed = true;
 			}
 		} catch (e) {
 			this.error = String(e);
@@ -205,13 +348,7 @@ class App {
 
 	/** The levels window `i`'s scan is shown and saved with, once it is cropped. */
 	levels(i: number) {
-		const scan = this.scans[i];
-		if (!scan?.levels || !this.shared) return scan?.levels;
-		const all = this.scanned.flatMap((j) => {
-			const { levels, exposures } = this.scans[j]!;
-			return levels && exposures === scan.exposures ? [levels] : [];
-		});
-		return pool(scan.levels, all);
+		return this.scans[i]?.levels;
 	}
 
 	/** Whether window `i`'s focus point was changed since its scan. */
@@ -222,7 +359,10 @@ class App {
 
 	/** Turns the shown picture by clockwise quarter turns. */
 	rotate(by: number) {
-		if (this.count) this.turns[this.selected] = (this.turns[this.selected] ?? 0) + by;
+		if (this.count) {
+			const frame = this.selected;
+			this.edit("rotate", frame, () => (this.turns[frame] = (this.turns[frame] ?? 0) + by));
+		}
 	}
 
 	/**
@@ -252,7 +392,7 @@ class App {
 			this.error = `Frame ${i + 1} is covered by another frame. Move it clear first.`;
 			return;
 		}
-		this.thumbnail.enabled[i] = !this.thumbnail.enabled[i];
+		this.edit("toggle", i, () => (this.thumbnail!.enabled[i] = !this.thumbnail!.enabled[i]));
 	}
 
 	/**
@@ -272,9 +412,8 @@ class App {
 	}
 
 	/** Moves the shown window to the whole column nearest `start`, stopping at the enabled ones. */
-	moveTo(start: number) {
+	moveTo(start: number, i = this.selected) {
 		if (!this.thumbnail || this.scanning) return;
-		const i = this.selected;
 		const { starts } = this.thumbnail;
 		const [min, max] = this.#room(i);
 		if (min > max) return;
@@ -288,7 +427,10 @@ class App {
 
 	/** Moves the shown window by whole columns. */
 	move(by: number) {
-		if (this.thumbnail) this.moveTo(this.thumbnail.starts[this.selected] + by);
+		if (this.thumbnail) {
+			const frame = this.selected;
+			this.edit("move", frame, () => this.moveTo(this.thumbnail!.starts[frame] + by, frame));
+		}
 	}
 
 	/** The enabled windows. */
@@ -310,7 +452,13 @@ class App {
 
 	/** What changes the saved file of a scan. */
 	#look(i: number) {
-		return JSON.stringify([this.film, this.turns[i] ?? 0, this.crops[i], this.levels(i)]);
+		return JSON.stringify([
+			this.film,
+			this.filmStock.trim(),
+			this.turns[i] ?? 0,
+			this.crops[i],
+			this.levels(i),
+		]);
 	}
 
 	scan = () => this.#scan(this.enabled, false);
@@ -319,7 +467,13 @@ class App {
 	rescan = () => this.#scan(this.changed, true);
 
 	async #scan(frames: number[], keepExposures: boolean) {
-		if (!this.thumbnail) return;
+		if (!this.status?.loaded || !this.thumbnail || !frames.length || this.scanning || this.ejecting)
+			return;
+		if (
+			(this.#editBefore?.kind === "move" && frames.includes(this.#editBefore.frame)) ||
+			(this.#undo?.kind === "move" && frames.includes(this.#undo.frame))
+		)
+			this.clearUndo();
 		this.scanning = true;
 		this.error = "";
 		this.queue = frames;
@@ -329,14 +483,18 @@ class App {
 		onScanned.onmessage = (buffer) => {
 			const view = new DataView(buffer);
 			const u32 = (i: number) => view.getUint32(4 * i, true);
-			const [frame, width, height, ...exposures] = [0, 1, 2, 3, 4, 5].map(u32);
-			const [left, top, right, bottom] = [6, 7, 8, 9].map((i) => view.getFloat32(4 * i, true));
+			const [frame, width, height] = [0, 1, 2].map(u32);
+			const [left, top, right, bottom] = [3, 4, 5, 6].map((i) => view.getFloat32(4 * i, true));
+			if (
+				(this.#editBefore?.kind === "move" && this.#editBefore.frame === frame) ||
+				(this.#undo?.kind === "move" && this.#undo.frame === frame)
+			)
+				this.clearUndo();
 			this.saved[frame] = undefined;
 			this.scans[frame] = {
 				width,
 				height,
-				pixels: new Uint16Array(buffer, 40),
-				exposures: exposures.join(),
+				pixels: new Uint16Array(buffer, 28),
 				focus: focus[frame],
 			};
 			// A crop the user has corrected stays
@@ -416,6 +574,7 @@ class App {
 			for (const [i, , look] of looks) this.#pending[i] = look;
 			const request = {
 				...where,
+				filmStock: this.filmStock.trim(),
 				film: this.film,
 				frames: this.cropped.map((i) => ({
 					index: i,

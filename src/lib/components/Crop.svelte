@@ -33,6 +33,7 @@
 
 	function press(e: PointerEvent & { currentTarget: SVGElement }) {
 		e.currentTarget.setPointerCapture(e.pointerId);
+		app.beginEdit("crop", app.selected);
 		grab = { x: e.clientX, y: e.clientY, frame: app.selected, crop: { ...crop } };
 	}
 
@@ -81,7 +82,10 @@
 		role="presentation"
 		onpointerdown={press}
 		onpointermove={(e) => drag(e, 0, 0)}
-		onlostpointercapture={() => app.measure(grab.frame)}
+		onlostpointercapture={() => {
+			app.endEdit();
+			app.measure(grab.frame);
+		}}
 	/>
 	{#each HANDLES as [h, v] (`${h} ${v}`)}
 		<rect
@@ -94,7 +98,10 @@
 			role="presentation"
 			onpointerdown={press}
 			onpointermove={(e) => drag(e, h, v)}
-			onlostpointercapture={() => app.measure(grab.frame)}
+			onlostpointercapture={() => {
+				app.endEdit();
+				app.measure(grab.frame);
+			}}
 		/>
 	{/each}
 </svg>

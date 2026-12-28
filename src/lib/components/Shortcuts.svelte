@@ -8,9 +8,11 @@
 		["X", "Switch the frame off / on"],
 		["R", "Rotate right"],
 		["Shift+R", "Rotate left"],
+		["S", "Scan enabled frames"],
 		["C", "Next film type"],
 		["Ctrl+scroll", "Zoom; scroll to look around"],
 		["Esc", "Cancel the scan"],
+		["Ctrl+Z / ⌘Z", "Undo the last frame edit"],
 		["E", "Eject"],
 		["?", "Show / hide this help"],
 	];

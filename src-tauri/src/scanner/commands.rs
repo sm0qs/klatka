@@ -36,9 +36,6 @@ pub async fn scanner_status(app: AppHandle) -> Result<Status, String> {
 			Err(e) => return Err(e.into()),
 		};
 		let loaded = loaded(session).await?;
-		if !loaded {
-			SCANS.lock().unwrap().clear();
-		}
 		Ok(Status {
 			connected: true,
 			loaded,
@@ -116,6 +113,7 @@ pub async fn save(
 	page: u32,
 	row: u32,
 	film: String,
+	film_stock: String,
 	frames: Vec<saving::Frame>,
 	replace: bool,
 ) -> Result<Vec<String>, String> {
@@ -149,7 +147,8 @@ pub async fn save(
 		let save = |frame: &saving::Frame, name: &String| -> Result<(), String> {
 			let scan = scans.get(&frame.index).ok_or("The scan is gone")?;
 			let file = folder.join(name);
-			saving::save(scan, frame, film, &file).map_err(|e| format!("{}: {e}", file.display()))
+			saving::save(scan, frame, film, &film_stock, &file)
+				.map_err(|e| format!("{}: {e}", file.display()))
 		};
 		let save = &save;
 		let files: Vec<_> = frames.iter().zip(&names).collect();

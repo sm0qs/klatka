@@ -28,7 +28,7 @@ pub struct Frame {
 }
 
 /// Saves the scan as a 16-bit positive TIFF: gray for B&W film, else RGB.
-pub fn save(scan: &Scan, frame: &Frame, film: Film, path: &Path) -> TiffResult<()> {
+pub fn save(scan: &Scan, frame: &Frame, film: Film, film_stock: &str, path: &Path) -> TiffResult<()> {
 	let [left, top, right, bottom] = scan.edges(&frame.crop);
 	let (across, down) = (right - left, bottom - top);
 	let turns = frame.turns.rem_euclid(4);
@@ -65,15 +65,21 @@ pub fn save(scan: &Scan, frame: &Frame, film: Film, path: &Path) -> TiffResult<(
 	// Written aside first, so a failure doesn't ruin the file being replaced
 	let part = path.with_extension("part");
 	let size = (width as u32, height as u32);
-	let description = match film {
+	let film_description = match film {
 		Film::Negative => "Colour negative",
 		Film::MonochromeNegative => "B&W negative",
 		_ => "Positive",
 	};
-	if tables.len() == 1 {
-		write::<Gray16>(&part, size, scan, (description, SGREY), &pixels)?;
+	let stock = film_stock.trim();
+	let description = if stock.is_empty() {
+		film_description.to_owned()
 	} else {
-		write::<RGB16>(&part, size, scan, (description, SRGB), &pixels)?;
+		format!("{film_description}; Film stock: {stock}")
+	};
+	if tables.len() == 1 {
+		write::<Gray16>(&part, size, scan, (&description, SGREY), &pixels)?;
+	} else {
+		write::<RGB16>(&part, size, scan, (&description, SRGB), &pixels)?;
 	}
 	fs::rename(part, path)?;
 	Ok(())
@@ -174,7 +180,7 @@ mod tests {
 				},
 				levels: [levels; 4],
 			};
-			save(&scan, &frame, Film::Negative, &path).unwrap();
+			save(&scan, &frame, Film::Negative, "", &path).unwrap();
 
 			let mut file = Decoder::new(BufReader::new(File::open(&path).unwrap())).unwrap();
 			assert_eq!(file.dimensions().unwrap(), size, "{turns} turns");
