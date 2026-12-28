@@ -2,15 +2,12 @@
 	description = "klatka";
 
 	inputs = {
-		nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
+		nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 		rust-overlay = {
 			url = "github:oxalica/rust-overlay/master";
 			inputs.nixpkgs.follows = "nixpkgs";
 		};
-		treefmt-nix = {
-			url = "github:numtide/treefmt-nix/main";
-			inputs.nixpkgs.follows = "nixpkgs";
-		};
+		treefmt-nix.url = "github:numtide/treefmt-nix/main";
 	};
 
 	outputs =
@@ -64,7 +61,7 @@
 				pnpmDeps = pkgs.fetchPnpmDeps {
 					inherit (finalAttrs) pname version src;
 					fetcherVersion = 5;
-					hash = "sha256-SSQdyi8uKxIeguwBDNdIxx9+wf6MOmIKuIPn4vSyR9U=";
+					hash = "sha256-fsUdc5nbq1GOxCmS0ItIMlhN9DPQWSmt4q5SeUniKVc=";
 				};
 
 				nativeBuildInputs = with pkgs; [
