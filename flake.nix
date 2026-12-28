@@ -25,6 +25,16 @@
 				system = "x86_64-linux";
 				overlays = [ rust-overlay.overlays.default ];
 			};
+			rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+				extensions = [
+					"rust-src"
+					"rust-analyzer"
+				];
+			};
+			rustPlatform = pkgs.makeRustPlatform {
+				cargo = rustToolchain;
+				rustc = rustToolchain;
+			};
 			treefmt = treefmt-nix.lib.evalModule pkgs {
 				programs = {
 					rustfmt.enable = true;
@@ -42,7 +52,7 @@
 		{
 			formatter.x86_64-linux = treefmt.config.build.wrapper;
 
-			packages.x86_64-linux.default = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
+			packages.x86_64-linux.default = rustPlatform.buildRustPackage (finalAttrs: {
 				pname = "klatka";
 				inherit ((pkgs.lib.importTOML ./src-tauri/Cargo.toml).package) version;
 				src = ./.;
@@ -72,12 +82,7 @@
 
 			devShells.x86_64-linux.default = pkgs.mkShell {
 				packages = with pkgs; [
-					(rust-bin.stable.latest.default.override {
-						extensions = [
-							"rust-src"
-							"rust-analyzer"
-						];
-					})
+					rustToolchain
 					cargo-tauri
 					(writeShellScriptBin "dev" ''exec cargo tauri dev "$@"'')
 					nixd
