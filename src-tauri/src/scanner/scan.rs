@@ -8,7 +8,7 @@ use nkscan::protocol::decode::Samples;
 use nkscan::scan::boundary::perforation::record_at;
 use nkscan::scan::clean::clean_frame;
 use nkscan::scan::focus::{Focus, Focused};
-use nkscan::scan::meter::Metering;
+use nkscan::scan::meter::{Area, Metering};
 use nkscan::scan::pass::Pass;
 use nkscan::scan::profile::Film;
 use nkscan::scan::window::Recipe;
@@ -16,7 +16,10 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use super::edges::{self, PHOTO_HEIGHT, PHOTO_LENGTH};
-use super::{Connection, Crop, Failure, SCANS, Scan, loaded, luminance, open, rgb_planes};
+use super::{
+	CalibrationKey, CalibrationRect, Connection, Crop, Failure, SCANS, Scan, Strip, loaded,
+	luminance, open, rgb_planes,
+};
 
 /// Long enough for a full-resolution pass over the largest window, as nkscan allows.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -47,6 +50,46 @@ fn checkpoint() -> ControlFlow<()> {
 	}
 }
 
+/// Converts preview shares to scanner coordinates; an empty or invalid selection uses auto-detection.
+fn custom_calibration(calibration: Option<CalibrationRect>, strip: &Strip) -> Option<Rect> {
+	let CalibrationRect {
+		left,
+		top,
+		right,
+		bottom,
+	} = calibration?;
+	if ![left, top, right, bottom]
+		.into_iter()
+		.all(|share| share.is_finite() && (0.0..=1.0).contains(&share))
+		|| left >= right
+		|| top >= bottom
+	{
+		return None;
+	}
+	let columns = &strip.columns;
+	if columns.len() < 2 {
+		return None;
+	}
+	let address_at = |share: f64| {
+		let pos = (share * columns.len() as f64).min((columns.len() - 1) as f64);
+		let from = pos.floor() as usize;
+		let to = pos.ceil() as usize;
+		(columns[from] as f64 + (columns[to] as f64 - columns[from] as f64) * (pos - from as f64))
+			.round() as u32
+	};
+	let (x_start, x_end) = strip.calibration_range;
+	let x_address = |share: f64| {
+		(x_start as f64 + (x_end - x_start) as f64 * share).round() as u32
+	};
+	let rect = Rect {
+		top: address_at(left),
+		left: x_address(top),
+		bottom: address_at(right),
+		right: x_address(bottom),
+	};
+	(rect.top < rect.bottom && rect.left < rect.right).then_some(rect)
+}
+
 /// Scans the full-size windows numbered `frames` (from 0) of `film` at `resolution` dpi, keeping
 /// the scans in [`SCANS`] and sending each one's [`picture`] through `on_scanned`. Answers
 /// warnings.
@@ -55,10 +98,9 @@ fn checkpoint() -> ControlFlow<()> {
 /// replaced with one entry for each of `starts`, increasing thumbnail columns. That includes the
 /// windows not scanned, as the unit misplaces the film when the number of entries changes.
 ///
-/// Exposures metered on the first window scanned are kept for the rest; with `keep_exposures`,
-/// those of the last scan are used instead if its film type, resolution and `clean` were the same.
-///
-/// Each window is focused on its point in `focus`, as shares of the picture's width and height.
+/// Capture exposures are metered once from an inter-frame gap (or a valid custom calibration area),
+/// then reused for each window. A valid album page keeps that calibration for later strips. Focus
+/// points in `focus` are shares of the picture's width and height.
 ///
 /// With `clean`, infrared is scanned too and dust and scratches it shows are removed.
 pub async fn scan(
@@ -66,18 +108,24 @@ pub async fn scan(
 	starts: &[usize],
 	frames: &[usize],
 	focus: &[(f32, f32)],
+	calibration: Option<CalibrationRect>,
 	film: Film,
 	resolution: u16,
 	clean: bool,
-	keep_exposures: bool,
+	album_prefix: String,
+	page: Option<u32>,
+	film_stock: String,
 	on_scanned: &Channel<InvokeResponseBody>,
 	on_progress: &Channel<Progress>,
 ) -> Result<Vec<String>, Failure> {
+	if frames.is_empty() {
+		return Ok(Vec::new());
+	}
 	let session = open(&mut state.session).await?;
 	if !loaded(session).await? {
 		return Err("No film loaded".into());
 	}
-	let strip = state.strip.as_mut().ok_or(
+	let strip = state.strip.as_ref().ok_or(
 		"The strip has no preview. Save your scans, then eject the strip and insert it again.",
 	)?;
 	let recipe = Recipe::new(session.capabilities(), Some(resolution), 1, false, clean);
@@ -100,19 +148,78 @@ pub async fn scan(
 	let table = BoundaryType2 { frames: entries };
 	session.set_boundaries_type2(&table).await?;
 
-	let metering = Metering {
-		base_density: strip.base_density,
-		..Metering::new(film)
+	let custom = custom_calibration(calibration, strip);
+	let prefix = album_prefix.trim();
+	let calibration_key = match page {
+		Some(page)
+			if page <= 999
+				&& !prefix.is_empty()
+				&& !prefix.contains('/')
+				&& !prefix.starts_with('.') =>
+		{
+			Some(CalibrationKey {
+				prefix: prefix.to_owned(),
+				page,
+				stock: film_stock.trim().to_owned(),
+				film,
+				resolution,
+				clean,
+				custom: custom.and(calibration).map(|rect| {
+					(
+						rect.left.to_bits(),
+						rect.top.to_bits(),
+						rect.right.to_bits(),
+						rect.bottom.to_bits(),
+					)
+				}),
+			})
+		}
+		_ => None,
+	};
+	let cached = calibration_key.as_ref().and_then(|key| {
+		state
+			.calibration
+			.as_ref()
+			.filter(|(cached, _)| cached == key)
+			.map(|(_, exposures)| exposures.clone())
+	});
+	let exposures = if let Some(cached) = cached {
+		cached
+	} else {
+		state.calibration = None;
+		let gap = custom.or(strip.calibration_gap).ok_or(
+			"No inter-frame gap was found for exposure calibration; no frame was scanned",
+		)?;
+		let mut metering = Metering {
+			base_density: (strip.preview_film == film)
+				.then_some(strip.base_density)
+				.flatten(),
+			..Metering::new(film)
+		};
+		metering.area = Area::Custom {
+			top: 0.0,
+			left: 0.0,
+			bottom: 1.0,
+			right: 1.0,
+		};
+		let _ = on_progress.send(Progress {
+			frame: frames[0],
+			step: "metering",
+			percent: 0,
+		});
+		let exposures = session
+			.autoexpose_frame_with(gap, &recipe, &metering, |_, _| checkpoint())
+			.await?;
+		if let Some(key) = calibration_key {
+			state.calibration = Some((key, exposures.clone()));
+		}
+		exposures
 	};
 	let identity = &session.capabilities().identity;
 	let make = identity.vendor.trim().to_owned();
 	let model = identity.product.trim().to_owned();
 	let mut samples = Samples::default();
 	let mut warnings = Vec::new();
-	let conditions = (film, resolution, clean);
-	strip
-		.exposures
-		.take_if(|(metered, _)| !keep_exposures || *metered != conditions);
 	for (&i, &(across, down)) in frames.iter().zip(focus) {
 		let entry = table.frames.get(i).ok_or("No such frame")?;
 		let area = Rect {
@@ -137,18 +244,8 @@ pub async fn scan(
 		if session.focus_frame(area, point).await? == Focused::NotReached {
 			warnings.push(format!("Frame {}: autofocus did not converge", i + 1));
 		}
-		let exposures = match &strip.exposures {
-			Some((_, exposures)) => exposures.clone(),
-			None => {
-				report("metering", 0);
-				session
-					.autoexpose_frame_with(area, &recipe, &metering, |_, _| checkpoint())
-					.await?
-			}
-		};
 		let mut windows = recipe.windows(session.capabilities(), area)?;
 		exposures.apply(&mut windows);
-		strip.exposures = Some((conditions, exposures.clone()));
 		report("scanning", 0);
 		let mut reported = 0;
 		let pass = session

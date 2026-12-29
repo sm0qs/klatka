@@ -24,6 +24,8 @@ export interface Thumbnail extends Picture {
 	starts: number[];
 	/** Whether each window is to be scanned. */
 	enabled: boolean[];
+	/** The automatically detected exposure calibration area, if any. */
+	calibration?: Calibration;
 }
 
 /** The part of a scan to keep, as shares of its width and height, before turning. */
@@ -34,6 +36,9 @@ export interface Crop {
 	bottom: number;
 }
 
+/** A calibration area in the strip preview, as shares of its width and height. */
+export type Calibration = Crop;
+
 /** A point of a picture before turning, as shares of its width and height. */
 export type Point = [number, number];
 
@@ -43,9 +48,10 @@ interface Scan extends Picture {
 	focus?: Point;
 }
 
-type EditKind = "crop" | "focus" | "move" | "rotate" | "toggle";
+type EditKind = "calibration" | "crop" | "focus" | "move" | "rotate" | "toggle";
 
 type ManualEdit =
+	| { kind: "calibration"; frame: number; key: string; calibration: Calibration | undefined }
 	| { kind: "crop"; frame: number; crop: Crop | undefined }
 	| { kind: "focus"; frame: number; focus: Point | undefined }
 	| {
@@ -65,16 +71,30 @@ export const MIDDLE: Point = [0.5, 0.5];
 export const WHOLE: Crop = { left: 0, top: 0, right: 1, bottom: 1 };
 
 /**
- * The `preview` answer: u32 width, height, window length and window count, each window's start
- * (u32), then 16-bit RGB pixels.
+ * The `preview` answer: u32 width, height, window length and count; starts (u32); a calibration
+ * presence flag and four preview shares; then 16-bit RGB pixels.
  */
 function thumbnail(buffer: ArrayBuffer): Thumbnail {
 	const view = new DataView(buffer);
 	const u32 = (i: number) => view.getUint32(4 * i, true);
 	const [width, height, length, count] = [u32(0), u32(1), u32(2), u32(3)];
 	const starts = Array.from({ length: count }, (_, i) => u32(4 + i));
-	const pixels = new Uint16Array(buffer, 4 * (4 + count));
-	return { width, height, pixels, length, starts, enabled: starts.map(() => true) };
+	const calibrationAt = 4 * (4 + count);
+	const calibration = view.getUint32(calibrationAt, true)
+		? (Array.from({ length: 4 }, (_, i) => view.getFloat32(calibrationAt + 4 + 4 * i, true)) as [number, number, number, number])
+		: undefined;
+	const pixels = new Uint16Array(buffer, calibrationAt + 20);
+	return {
+		width,
+		height,
+		pixels,
+		length,
+		starts,
+		enabled: starts.map(() => true),
+		calibration:
+			calibration &&
+				({ left: calibration[0], top: calibration[1], right: calibration[2], bottom: calibration[3] } satisfies Calibration),
+	};
 }
 
 class App {
@@ -99,6 +119,8 @@ class App {
 	crops = $state<(Crop | undefined)[]>([]);
 	/** Where to focus each window; the middle if missing. */
 	focus = $state<(Point | undefined)[]>([]);
+	/** Manual calibration areas, kept apart for each page and scan setup. */
+	calibrations = $state<Record<string, Calibration>>({});
 	/** The look each window's scan was last saved with. */
 	saved = $state<(string | undefined)[]>([]);
 	/** The strip's place in the albums, which names its files. */
@@ -116,9 +138,36 @@ class App {
 	/** Why the last save failed; kept until the next one, as the scans may be gone by then. */
 	saveError = $state("");
 	canUndo = $state(false);
+	calibrationOpen = $state(false);
 
 	/** The strip as an image URL. */
 	stripUrl = $derived(this.thumbnail && render(this.thumbnail, this.film));
+	calibrationKey = $derived(
+		JSON.stringify([
+			this.name.trim(),
+			this.page,
+			this.filmStock.trim(),
+			this.film,
+			this.resolution,
+			this.clean && this.film !== "mono",
+		]),
+	);
+	manualCalibration = $derived.by(() => {
+		const automatic = this.thumbnail?.calibration;
+		const manual = this.calibrations[this.calibrationKey];
+		return automatic &&
+			manual &&
+			[manual.left, manual.top, manual.right, manual.bottom].every(Number.isFinite) &&
+			manual.left < manual.right &&
+			manual.top < manual.bottom &&
+			manual.left >= automatic.left &&
+			manual.top >= automatic.top &&
+			manual.right <= automatic.right &&
+			manual.bottom <= automatic.bottom
+			? manual
+			: undefined;
+	});
+	calibration = $derived(this.manualCalibration ?? this.thumbnail?.calibration);
 
 	count = $derived(this.thumbnail?.starts.length ?? 0);
 
@@ -133,6 +182,9 @@ class App {
 	#polling = false;
 	/** Whether the loaded strip was previewed, so each insertion is previewed once. */
 	#previewed = false;
+	/** Whether a successful batch scan should open calibration for this strip. */
+	#calibrationPending = false;
+	#calibrationGeneration = 0;
 	/** Whether the app is ejecting the strip before it closes. */
 	#closing = false;
 	#editBefore: ManualEdit | null = null;
@@ -141,6 +193,15 @@ class App {
 	#snapshot(kind: EditKind, frame: number): ManualEdit | null {
 		const thumbnail = this.thumbnail;
 		switch (kind) {
+			case "calibration": {
+				const key = this.calibrationKey;
+				return {
+					kind,
+					frame,
+					key,
+					calibration: this.calibrations[key] && { ...this.calibrations[key] },
+				};
+			}
 			case "crop":
 				return { kind, frame, crop: this.crops[frame] && { ...this.crops[frame] } };
 			case "focus":
@@ -168,6 +229,36 @@ class App {
 		}
 	}
 
+	#setCalibration(key: string, calibration: Calibration | undefined) {
+		const calibrations = { ...this.calibrations };
+		if (calibration) calibrations[key] = { ...calibration };
+		else delete calibrations[key];
+		this.calibrations = calibrations;
+	}
+
+	setCalibration(key: string, calibration: Calibration) {
+		this.#setCalibration(key, calibration);
+	}
+
+	openCalibration = () => {
+		this.#calibrationPending = false;
+		const automatic = this.thumbnail?.calibration;
+		if (!automatic) return;
+		if (!this.manualCalibration) {
+			const insetX = (automatic.right - automatic.left) * 0.4;
+			const insetY = (automatic.bottom - automatic.top) * 0.4;
+			this.beginEdit("calibration", this.selected);
+			this.#setCalibration(this.calibrationKey, {
+				left: automatic.left + insetX,
+				top: automatic.top + insetY,
+				right: automatic.right - insetX,
+				bottom: automatic.bottom - insetY,
+			});
+			this.endEdit();
+		}
+		this.calibrationOpen = true;
+	};
+
 	beginEdit(kind: EditKind, frame: number) {
 		if (!this.#editBefore) this.#editBefore = this.#snapshot(kind, frame);
 	}
@@ -189,6 +280,9 @@ class App {
 			(!a && !b) || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
 		let changed = false;
 		switch (before.kind) {
+			case "calibration":
+				changed = !sameCrop(before.calibration, this.calibrations[before.key]);
+				break;
 			case "crop":
 				changed = !sameCrop(before.crop, this.crops[frame]);
 				break;
@@ -232,6 +326,9 @@ class App {
 		if (!previous) return;
 		const { frame } = previous;
 		switch (previous.kind) {
+			case "calibration":
+				this.#setCalibration(previous.key, previous.calibration);
+				break;
 			case "crop":
 				this.crops[frame] = previous.crop;
 				this.measure(frame);
@@ -302,8 +399,13 @@ class App {
 				}
 				this.#strip = { places: [] };
 				this.#previewed = false;
+				this.#calibrationGeneration++;
+				this.#calibrationPending = false;
 			} else if (!this.#previewed) {
+				this.#calibrationGeneration++;
+				this.#calibrationPending = false;
 				this.clearUndo();
+				this.calibrationOpen = false;
 				this.thumbnail = null;
 				this.scans = [];
 				this.turns = [];
@@ -315,6 +417,7 @@ class App {
 				this.error = "";
 				this.thumbnail = thumbnail(await invoke<ArrayBuffer>("preview", { film: this.film }));
 				this.#previewed = true;
+				this.#calibrationPending = true;
 			}
 		} catch (e) {
 			this.error = String(e);
@@ -461,12 +564,12 @@ class App {
 		]);
 	}
 
-	scan = () => this.#scan(this.enabled, false);
+	scan = () => this.#scan(this.enabled);
 
-	/** Scans the changed windows at the exposures of the scan before. */
-	rescan = () => this.#scan(this.changed, true);
+	/** Scans the changed windows. */
+	rescan = () => this.#scan(this.changed);
 
-	async #scan(frames: number[], keepExposures: boolean) {
+	async #scan(frames: number[]) {
 		if (!this.status?.loaded || !this.thumbnail || !frames.length || this.scanning || this.ejecting)
 			return;
 		if (
@@ -474,11 +577,14 @@ class App {
 			(this.#undo?.kind === "move" && frames.includes(this.#undo.frame))
 		)
 			this.clearUndo();
+		const calibrationGeneration = this.#calibrationGeneration;
 		this.scanning = true;
 		this.error = "";
 		this.queue = frames;
 		this.progress = null;
 		const focus = [...this.focus];
+		let scanned = false;
+		let finished = false;
 		const onScanned = new Channel<ArrayBuffer>();
 		onScanned.onmessage = (buffer) => {
 			const view = new DataView(buffer);
@@ -497,6 +603,7 @@ class App {
 				pixels: new Uint16Array(buffer, 28),
 				focus: focus[frame],
 			};
+			if (frames.includes(frame)) scanned = true;
 			// A crop the user has corrected stays
 			this.crops[frame] ??= { left, top, right, bottom };
 			this.measure(frame);
@@ -507,19 +614,35 @@ class App {
 				starts: this.#entries(),
 				frames,
 				focus: frames.map((i) => focus[i] ?? MIDDLE),
+				calibration: this.manualCalibration ?? null,
 				film: this.film,
 				resolution: this.resolution,
 				clean: this.clean && this.film !== "mono",
-				keepExposures,
+				albumPrefix: this.name.trim(),
+				page:
+					Number.isInteger(this.page) && this.page! >= 0 && this.page! <= 999
+						? this.page
+						: null,
+				filmStock: this.filmStock.trim(),
 				onScanned,
 				onProgress,
 			});
+			finished = true;
 			if (warnings.length) this.error = warnings.join("\n");
 		} catch (e) {
 			this.error = String(e);
 		} finally {
 			this.scanning = false;
 			this.cancelling = false;
+			if (
+				finished &&
+				scanned &&
+				calibrationGeneration === this.#calibrationGeneration &&
+				this.#calibrationPending
+			) {
+				this.#calibrationPending = false;
+				this.openCalibration();
+			}
 		}
 	}
 

@@ -10,7 +10,8 @@ use tauri::ipc::{Channel, InvokeResponseBody, Response};
 use tauri::{AppHandle, Manager};
 
 use super::{
-	Crop, SCANS, loaded, open, preview as previewing, run, save as saving, scan as scanning,
+	CalibrationRect, Crop, SCANS, loaded, open, preview as previewing, run, save as saving,
+	scan as scanning,
 };
 
 /// How many frames are saved at once, as each needs a second copy of its scan in memory.
@@ -28,6 +29,8 @@ pub async fn scanner_status(app: AppHandle) -> Result<Status, String> {
 		let session = match open(&mut state.session).await {
 			Ok(session) => session,
 			Err(Error::NotFound) => {
+				state.calibration = None;
+				state.strip = None;
 				return Ok(Status {
 					connected: false,
 					loaded: false,
@@ -60,10 +63,13 @@ pub async fn scan(
 	starts: Vec<usize>,
 	frames: Vec<usize>,
 	focus: Vec<(f32, f32)>,
+	calibration: Option<CalibrationRect>,
 	film: String,
 	resolution: u16,
 	clean: bool,
-	keep_exposures: bool,
+	album_prefix: String,
+	page: Option<u32>,
+	film_stock: String,
 	on_scanned: Channel<InvokeResponseBody>,
 	on_progress: Channel<scanning::Progress>,
 ) -> Result<Vec<String>, String> {
@@ -75,10 +81,13 @@ pub async fn scan(
 			&starts,
 			&frames,
 			&focus,
+			calibration,
 			film,
 			resolution,
 			clean,
-			keep_exposures,
+			album_prefix,
+			page,
+			film_stock,
 			&on_scanned,
 			&on_progress,
 		)

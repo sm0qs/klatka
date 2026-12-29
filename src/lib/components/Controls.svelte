@@ -60,6 +60,13 @@
 		>
 			Scan
 		</button>
+		<button
+			class="wide"
+			onclick={app.openCalibration}
+			disabled={!app.calibration || app.scanning || app.ejecting}
+		>
+			Calibrate exposure
+		</button>
 		{#if app.changed.length && app.scans.some(Boolean)}
 			<button
 				class="rescan"

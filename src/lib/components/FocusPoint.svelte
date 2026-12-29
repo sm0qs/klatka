@@ -5,6 +5,7 @@
 
 	const point = $derived(app.focus[app.selected] ?? MIDDLE);
 	const radius = $derived(width / 50);
+	const arm = $derived(radius * 0.45);
 
 	let picture: SVGRectElement;
 	let frame = 0;
@@ -44,6 +45,10 @@
 		onpointermove={drag}
 		onlostpointercapture={() => app.endEdit()}
 	/>
+	<path
+		class="marker"
+		d="M{point[0] * width - arm} {point[1] * height}H{point[0] * width + arm} M{point[0] * width} {point[1] * height - arm}V{point[1] * height + arm}"
+	/>
 </svg>
 
 <style>
@@ -67,5 +72,14 @@
 		cursor: move;
 		pointer-events: all;
 		touch-action: none;
+	}
+
+	.marker {
+		fill: none;
+		stroke: var(--text);
+		stroke-width: 2px;
+		stroke-linecap: round;
+		vector-effect: non-scaling-stroke;
+		pointer-events: none;
 	}
 </style>

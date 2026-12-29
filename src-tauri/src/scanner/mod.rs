@@ -22,11 +22,31 @@ use tauri::{AppHandle, Manager};
 #[derive(Default)]
 pub struct Scanner(Mutex<Connection>);
 
-/// The open session and what the preview measured, kept between commands.
+/// The open session, strip preview and current page calibration, kept between commands.
 #[derive(Default)]
 struct Connection {
 	session: Option<Session>,
 	strip: Option<Strip>,
+	calibration: Option<(CalibrationKey, Exposures)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CalibrationKey {
+	prefix: String,
+	page: u32,
+	stock: String,
+	film: Film,
+	resolution: u16,
+	clean: bool,
+	custom: Option<(u64, u64, u64, u64)>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub struct CalibrationRect {
+	left: f64,
+	top: f64,
+	right: f64,
+	bottom: f64,
 }
 
 /// The last scan of each window, by its number (from 0); kept until the next strip is previewed.
@@ -117,8 +137,9 @@ struct Strip {
 	columns: Vec<u32>,
 	perforations: PerfInformation,
 	base_density: Option<[f64; 3]>,
-	/// The last metered exposures and the film, resolution and use of infrared they are for.
-	exposures: Option<((Film, u16, bool), Exposures)>,
+	preview_film: Film,
+	calibration_gap: Option<nkscan::protocol::data::Rect>,
+	calibration_range: (u32, u32),
 }
 
 async fn open(session: &mut Option<Session>) -> Result<&mut Session, Error> {
@@ -170,9 +191,10 @@ async fn run<T: Send + 'static>(
 					.into(),
 			),
 			Err(Failure::Scanner(e)) => {
-				if matches!(e, Error::Transport(_)) {
+				if matches!(e, Error::Transport(_) | Error::NotFound) {
 					state.session = None;
 					state.strip = None;
+					state.calibration = None;
 				}
 				Err(e.to_string())
 			}

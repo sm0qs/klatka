@@ -20,7 +20,7 @@
 	let dialog: HTMLDialogElement;
 
 	function keydown(e: KeyboardEvent) {
-		if (app.question) return;
+		if (app.question || app.calibrationOpen) return;
 		if (e.target instanceof HTMLInputElement && e.target.type !== "checkbox") {
 			// Typing; these give the keys back to the shortcuts
 			if (e.key === "Enter" || e.key === "Escape") e.target.blur();

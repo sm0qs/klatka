@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CalibrationModal from "../lib/components/CalibrationModal.svelte";
 	import Controls from "../lib/components/Controls.svelte";
 	import Question from "../lib/components/Question.svelte";
 	import Shortcuts from "../lib/components/Shortcuts.svelte";
@@ -17,6 +18,7 @@
 
 <Shortcuts />
 <Question />
+<CalibrationModal />
 
 <style>
 	:global(:root) {
