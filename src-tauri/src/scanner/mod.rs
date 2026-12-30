@@ -22,31 +22,11 @@ use tauri::{AppHandle, Manager};
 #[derive(Default)]
 pub struct Scanner(Mutex<Connection>);
 
-/// The open session, strip preview and current page calibration, kept between commands.
+/// The open session and what the preview measured, kept between commands.
 #[derive(Default)]
 struct Connection {
 	session: Option<Session>,
 	strip: Option<Strip>,
-	calibration: Option<(CalibrationKey, Exposures)>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct CalibrationKey {
-	prefix: String,
-	page: u32,
-	stock: String,
-	film: Film,
-	resolution: u16,
-	clean: bool,
-	custom: Option<(u64, u64, u64, u64)>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-pub struct CalibrationRect {
-	left: f64,
-	top: f64,
-	right: f64,
-	bottom: f64,
 }
 
 /// The last scan of each window, by its number (from 0); kept until the next strip is previewed.
@@ -60,6 +40,8 @@ struct Scan {
 	/// In dpi.
 	resolution: u16,
 	pixels: Vec<u16>,
+	/// The red, green and blue of the strip's clear film base at this scan's exposures, if measured.
+	base: Option<[u16; 3]>,
 	/// The scanner's vendor and product names.
 	make: String,
 	model: String,
@@ -69,6 +51,16 @@ struct Scan {
 
 /// The share of samples left out at each end of the levels, as `CLIP` in src/lib/film.ts.
 const CLIP: f64 = 0.001;
+/// What the densities of a colour negative's red, green and blue are multiplied by, as its layers
+/// differ in contrast: without this grays turn blue. Fixed, so film stocks keep their differences.
+// shortcut: averages of published film curves; a gray card scanned on this unit would give its own
+const GAINS: [f64; 3] = [1.08, 1.0, 0.92];
+/// The highest density over the base that is still made black.
+const MAX_BLACK: f64 = 0.3;
+/// The least and greatest density range spread from black to white.
+const RANGE: (f64, f64) = (0.9, 2.0);
+/// How many times brighter than the base a scan may be before the base is distrusted.
+const BASE_TOLERANCE: f64 = 1.1;
 
 /// The part of a scan to keep, as shares of its width and height, before turning.
 #[derive(Deserialize)]
@@ -91,9 +83,10 @@ impl Scan {
 		]
 	}
 
-	/// The darkest and brightest samples of red, green, blue and [`luminance`] within `crop`,
-	/// leaving out [`CLIP`] of them at each end and the crop's outermost 2% on each side.
-	fn levels(&self, crop: &Crop) -> [[u16; 2]; 4] {
+	/// The samples shown as the ends of the range within `crop`: of red, green and blue as a colour
+	/// negative, of [`luminance`] as a B&W one, and of red, green and blue as a slide. [`CLIP`] of
+	/// the samples at each end and the crop's outermost 2% on each side are left out.
+	fn levels(&self, crop: &Crop) -> [[u16; 2]; 7] {
 		let [left, top, right, bottom] = self.edges(crop);
 		let (x, y) = ((right - left) / 50, (bottom - top) / 50);
 		let [left, top, right, bottom] = [left + x, top + y, right - x, bottom - y];
@@ -108,7 +101,7 @@ impl Scan {
 			}
 		}
 		let clip = ((right - left) * (bottom - top)) as f64 * CLIP;
-		std::array::from_fn(|c| {
+		let [red, green, blue, gray] = std::array::from_fn(|c| {
 			// The first value at which more than `clip` samples are passed
 			let end = |values: &mut dyn Iterator<Item = usize>| {
 				let mut sum = 0;
@@ -121,8 +114,40 @@ impl Scan {
 				0
 			};
 			[end(&mut (0..1 << 16)), end(&mut (0..1 << 16).rev())]
-		})
+		});
+		let [r, g, b] = negative_levels([red, green, blue], self.base);
+		// A slide's own colours are right, so its channels share one white
+		let slide = [
+			red[0].min(green[0]).min(blue[0]),
+			red[1].max(green[1]).max(blue[1]),
+		];
+		[r, g, b, gray, slide, slide, slide]
 	}
+}
+
+/// The samples of a colour negative shown as white and black, from the darkest and brightest of
+/// each channel. Black is counted from the film `base`, and all channels share one density range, so
+/// a scene of mostly one colour keeps it. Without a trusted base, each channel's brightest sample
+/// stands in for it.
+fn negative_levels(ends: [[u16; 2]; 3], base: Option<[u16; 3]>) -> [[u16; 2]; 3] {
+	let ends = ends.map(|channel| channel.map(|v| f64::from(v.max(1))));
+	let brightest = ends.map(|[_, high]| high);
+	let base = base
+		.map(|base| base.map(f64::from))
+		.filter(|base| (0..3).all(|c| brightest[c] <= BASE_TOLERANCE * base[c]))
+		.unwrap_or(brightest);
+	let density = |c: usize, end: usize| GAINS[c] * (base[c] / ends[c][end]).log10();
+	let black = (0..3)
+		.map(|c| density(c, 1))
+		.fold(f64::MAX, f64::min)
+		.clamp(0.0, MAX_BLACK);
+	let white = (0..3)
+		.map(|c| density(c, 0))
+		.fold(f64::MIN, f64::max)
+		.clamp(black + RANGE.0, black + RANGE.1);
+	std::array::from_fn(|c| {
+		[white, black].map(|d| (base[c] * 10f64.powf(-d / GAINS[c])).round().max(1.0) as u16)
+	})
 }
 
 /// The brightness of an RGB pixel, as in src/lib/film.ts.
@@ -138,8 +163,19 @@ struct Strip {
 	perforations: PerfInformation,
 	base_density: Option<[f64; 3]>,
 	preview_film: Film,
-	calibration_gap: Option<nkscan::protocol::data::Rect>,
-	calibration_range: (u32, u32),
+	/// Which thumbnail columns show bare light instead of film.
+	light: Vec<bool>,
+	/// What was last measured on a gap and the film, resolution, use of infrared and thumbnail
+	/// column it is for.
+	metered: Option<((Film, u16, bool, usize), Metered)>,
+}
+
+/// What the gap between frames tells about scanning a negative.
+#[derive(Clone)]
+struct Metered {
+	exposures: Exposures,
+	/// The film base at these exposures, unless it couldn't be read.
+	base: Option<[u16; 3]>,
 }
 
 async fn open(session: &mut Option<Session>) -> Result<&mut Session, Error> {
@@ -194,7 +230,6 @@ async fn run<T: Send + 'static>(
 				if matches!(e, Error::Transport(_) | Error::NotFound) {
 					state.session = None;
 					state.strip = None;
-					state.calibration = None;
 				}
 				Err(e.to_string())
 			}
@@ -233,6 +268,7 @@ mod tests {
 			height: 100,
 			resolution: 4000,
 			pixels,
+			base: None,
 			make: String::new(),
 			model: String::new(),
 			time: String::new(),
@@ -244,8 +280,37 @@ mod tests {
 			bottom: 1.0,
 		};
 		let levels = scan.levels(&whole);
-		assert_eq!(levels[..3], [[1000, 2000]; 3]);
+		assert_eq!(levels[4..], [[1000, 2000]; 3]);
 		// Luminance rounds down
 		assert!(levels[3][0].abs_diff(1000) <= 1 && levels[3][1].abs_diff(2000) <= 1);
+	}
+
+	#[test]
+	fn negative_levels_keep_a_dominant_colour() {
+		let base: [u16; 3] = [60000, 50000, 40000];
+		// Samples of the base seen through these densities
+		let ends = |white: [f64; 3]| {
+			std::array::from_fn(|c| {
+				let low = f64::from(base[c]) * 10f64.powf(-white[c] / GAINS[c]);
+				[low.round() as u16, base[c]]
+			})
+		};
+		let neutral = negative_levels(ends([1.5; 3]), Some(base));
+		// Red flowers: only red is dense, and the channels must not be evened out
+		let red = negative_levels(ends([1.5, 0.7, 0.7]), Some(base));
+		for c in 0..3 {
+			assert_eq!(neutral[c][1], base[c]);
+			assert!(neutral[c][0].abs_diff(red[c][0]) <= 1);
+			assert_eq!(neutral[c][1], red[c][1]);
+		}
+	}
+
+	#[test]
+	fn negative_levels_distrust_a_base_darker_than_the_scan() {
+		let ends = [[1000, 60000], [1000, 50000], [1000, 40000]];
+		assert_eq!(
+			negative_levels(ends, Some([30000; 3])),
+			negative_levels(ends, None)
+		);
 	}
 }

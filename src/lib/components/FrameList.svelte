@@ -6,6 +6,7 @@
 		if (app.covered(i)) return "Covered";
 		if (!app.scans[i]) return "";
 		if (app.refocused(i)) return "Rescan to refocus";
+		if (app.outdated(i)) return "Rescan with the new film base";
 		if (!app.crops[i]) return "Crop to save";
 		return app.enabled.includes(i) && !app.unsaved.includes(i) ? "Saved" : "Cropped";
 	}

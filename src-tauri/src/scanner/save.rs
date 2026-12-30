@@ -23,12 +23,18 @@ pub struct Frame {
 	/// Clockwise quarter turns.
 	turns: i32,
 	crop: Crop,
-	/// The samples of red, green, blue and [`luminance`] shown as the ends of the range.
-	levels: [[u16; 2]; 4],
+	/// The samples shown as the ends of the range, as answered by [`Scan::levels`].
+	levels: [[u16; 2]; 7],
 }
 
 /// Saves the scan as a 16-bit positive TIFF: gray for B&W film, else RGB.
-pub fn save(scan: &Scan, frame: &Frame, film: Film, film_stock: &str, path: &Path) -> TiffResult<()> {
+pub fn save(
+	scan: &Scan,
+	frame: &Frame,
+	film: Film,
+	film_stock: &str,
+	path: &Path,
+) -> TiffResult<()> {
 	let [left, top, right, bottom] = scan.edges(&frame.crop);
 	let (across, down) = (right - left, bottom - top);
 	let turns = frame.turns.rem_euclid(4);
@@ -38,10 +44,10 @@ pub fn save(scan: &Scan, frame: &Frame, film: Film, film_stock: &str, path: &Pat
 		(down, across)
 	};
 
-	let levels = if film == Film::MonochromeNegative {
-		&frame.levels[3..]
-	} else {
-		&frame.levels[..3]
+	let levels = match film {
+		Film::Negative => &frame.levels[..3],
+		Film::MonochromeNegative => &frame.levels[3..4],
+		_ => &frame.levels[4..],
 	};
 	let tables: Vec<_> = levels.iter().map(|&l| table(l, film)).collect();
 	let mut pixels = Vec::with_capacity(width * height * tables.len());
@@ -155,6 +161,7 @@ mod tests {
 			height: 3,
 			resolution: 4000,
 			pixels: (0..12).flat_map(samples).collect(),
+			base: None,
 			make: "Nikon".into(),
 			model: "LS-50 ED".into(),
 			time: "2026:01:02 03:04:05".into(),
@@ -178,7 +185,7 @@ mod tests {
 					right: 1.0,
 					bottom: 1.0,
 				},
-				levels: [levels; 4],
+				levels: [levels; 7],
 			};
 			save(&scan, &frame, Film::Negative, "", &path).unwrap();
 

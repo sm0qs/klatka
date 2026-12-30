@@ -6,7 +6,10 @@ export interface Picture {
 	width: number;
 	height: number;
 	pixels: Uint16Array;
-	/** A cropped scan's lowest and highest sample of red, green, blue and luminance in the crop. */
+	/**
+	 * The samples a cropped scan's range ends at: of red, green and blue as a colour negative, of
+	 * luminance as a B&W one, and of red, green and blue as a slide.
+	 */
 	levels?: [number, number][];
 }
 
@@ -19,9 +22,9 @@ function levels(samples: Uint16Array, c: number, channels: number): [number, num
 	for (let i = c; i < samples.length; i += channels) histogram[samples[i]]++;
 	const clip = (samples.length / channels) * CLIP;
 	let low = 0;
-	for (let sum = histogram[0]; sum <= clip && low < 65535; ) sum += histogram[++low];
+	for (let sum = histogram[0]; sum <= clip && low < 65535;) sum += histogram[++low];
 	let high = 65535;
-	for (let sum = histogram[65535]; sum <= clip && high > 0; ) sum += histogram[--high];
+	for (let sum = histogram[65535]; sum <= clip && high > 0;) sum += histogram[--high];
 	return [Math.max(low, 1), Math.max(high, 1)];
 }
 
@@ -54,16 +57,18 @@ function split({ pixels }: Picture, film: Film): [Uint16Array, number] {
 /** The levels of each channel to convert. A cropped scan brings its own. */
 function measure(picture: Picture, film: Film): [number, number][] {
 	if (picture.levels) {
-		const levels = film === "mono" ? picture.levels.slice(3) : picture.levels.slice(0, 3);
-		return levels.map(([low, high]) => [Math.max(low, 1), Math.max(high, 1)]);
+		const [start, end] = { negative: [0, 3], mono: [3, 4], positive: [4, 7] }[film];
+		return picture.levels
+			.slice(start, end)
+			.map(([low, high]) => [Math.max(low, 1), Math.max(high, 1)]);
 	}
 	const [samples, channels] = split(picture, film);
 	return Array.from({ length: channels }, (_, c) => levels(samples, c, channels));
 }
 
 /**
- * Draws the picture as a positive. Each channel gets its own levels, which removes the
- * orange mask; B&W film comes out gray.
+ * Draws the picture as a positive. Each channel has its own levels, which removes the orange mask;
+ * B&W film comes out gray.
  */
 export function paint(canvas: HTMLCanvasElement, picture: Picture, film: Film) {
 	const { width, height } = picture;

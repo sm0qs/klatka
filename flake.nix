@@ -37,7 +37,11 @@
 					rustfmt.enable = true;
 					prettier = {
 						enable = true;
-						includes = [ "*.md" ];
+						includes = [
+							"*.md"
+							"*.svelte"
+							"*.ts"
+						];
 					};
 				};
 			};
@@ -61,7 +65,7 @@
 				pnpmDeps = pkgs.fetchPnpmDeps {
 					inherit (finalAttrs) pname version src;
 					fetcherVersion = 5;
-					hash = "sha256-fsUdc5nbq1GOxCmS0ItIMlhN9DPQWSmt4q5SeUniKVc=";
+					hash = "sha256-25aIQS5dAWDDJHllzrJLRlX4gNR/lN3IK1vdbCpM7LQ=";
 				};
 
 				nativeBuildInputs = with pkgs; [

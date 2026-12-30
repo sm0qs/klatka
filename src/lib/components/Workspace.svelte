@@ -42,7 +42,12 @@
 	function press(e: PointerEvent & { currentTarget: SVGSVGElement }) {
 		if (!strip) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
-		grab = { x: e.clientX, y: e.clientY, start: strip.starts[app.selected], frame: app.selected };
+		grab = {
+			x: e.clientX,
+			y: e.clientY,
+			start: strip.starts[app.selected],
+			frame: app.selected,
+		};
 		app.beginEdit("move", grab.frame);
 	}
 
@@ -56,16 +61,24 @@
 
 <section>
 	<nav>
-		<button title="Previous (←)" disabled={app.selected === 0} onclick={() => app.step(-1)}>‹</button>
+		<button title="Previous (←)" disabled={app.selected === 0} onclick={() => app.step(-1)}>
+			‹
+		</button>
 		<span class="name">{app.count ? `Frame ${app.selected + 1}` : "No frame"}</span>
 		<button
 			title="Next (→)"
 			disabled={app.selected + 1 >= app.count}
-			onclick={() => app.step(1)}>›</button
+			onclick={() => app.step(1)}
 		>
+			›
+		</button>
 		<span class="gap"></span>
-		<button disabled={!app.count} title="Rotate left (Shift+R)" onclick={() => app.rotate(-1)}>⟲</button>
-		<button disabled={!app.count} title="Rotate right (R)" onclick={() => app.rotate(1)}>⟳</button>
+		<button disabled={!app.count} title="Rotate left (Shift+R)" onclick={() => app.rotate(-1)}>
+			⟲
+		</button>
+		<button disabled={!app.count} title="Rotate right (R)" onclick={() => app.rotate(1)}>
+			⟳
+		</button>
 	</nav>
 
 	<div class="view" bind:this={view} onwheel={wheel}>
@@ -74,7 +87,8 @@
 				<div class={["picture", { turned }]} style:rotate="{turns * 90}deg">
 					<canvas
 						aria-label="Frame {app.selected + 1}"
-						{@attach (canvas) => paint(canvas, { ...scan, levels: app.levels(app.selected) }, app.film)}
+						{@attach (canvas) =>
+							paint(canvas, { ...scan, levels: app.levels(app.selected) }, app.film)}
 					></canvas>
 					<Crop {scan} {turns} {zoom} />
 					<FocusPoint width={scan.width} height={scan.height} {turns} />

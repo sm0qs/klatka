@@ -1,6 +1,6 @@
 <script lang="ts">
-	import CalibrationModal from "../lib/components/CalibrationModal.svelte";
 	import Controls from "../lib/components/Controls.svelte";
+	import FilmBase from "../lib/components/FilmBase.svelte";
 	import Question from "../lib/components/Question.svelte";
 	import Shortcuts from "../lib/components/Shortcuts.svelte";
 	import StripBand from "../lib/components/StripBand.svelte";
@@ -17,8 +17,10 @@
 </main>
 
 <Shortcuts />
+{#if app.adjusting && app.thumbnail}
+	<FilmBase thumbnail={app.thumbnail} />
+{/if}
 <Question />
-<CalibrationModal />
 
 <style>
 	:global(:root) {

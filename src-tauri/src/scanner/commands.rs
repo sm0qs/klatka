@@ -10,8 +10,7 @@ use tauri::ipc::{Channel, InvokeResponseBody, Response};
 use tauri::{AppHandle, Manager};
 
 use super::{
-	CalibrationRect, Crop, SCANS, loaded, open, preview as previewing, run, save as saving,
-	scan as scanning,
+	Crop, SCANS, loaded, open, preview as previewing, run, save as saving, scan as scanning,
 };
 
 /// How many frames are saved at once, as each needs a second copy of its scan in memory.
@@ -29,7 +28,6 @@ pub async fn scanner_status(app: AppHandle) -> Result<Status, String> {
 		let session = match open(&mut state.session).await {
 			Ok(session) => session,
 			Err(Error::NotFound) => {
-				state.calibration = None;
 				state.strip = None;
 				return Ok(Status {
 					connected: false,
@@ -63,13 +61,10 @@ pub async fn scan(
 	starts: Vec<usize>,
 	frames: Vec<usize>,
 	focus: Vec<(f32, f32)>,
-	calibration: Option<CalibrationRect>,
+	gap: Option<usize>,
 	film: String,
 	resolution: u16,
 	clean: bool,
-	album_prefix: String,
-	page: Option<u32>,
-	film_stock: String,
 	on_scanned: Channel<InvokeResponseBody>,
 	on_progress: Channel<scanning::Progress>,
 ) -> Result<Vec<String>, String> {
@@ -81,13 +76,10 @@ pub async fn scan(
 			&starts,
 			&frames,
 			&focus,
-			calibration,
+			gap,
 			film,
 			resolution,
 			clean,
-			album_prefix,
-			page,
-			film_stock,
 			&on_scanned,
 			&on_progress,
 		)
@@ -104,7 +96,7 @@ pub fn cancel() {
 
 /// Answers the levels of the scan of window `index` when cropped to `crop`.
 #[tauri::command]
-pub async fn measure(index: usize, crop: Crop) -> Result<[[u16; 2]; 4], String> {
+pub async fn measure(index: usize, crop: Crop) -> Result<[[u16; 2]; 7], String> {
 	let scan = SCANS.lock().unwrap().get(&index).cloned();
 	let scan = scan.ok_or("The scan is gone")?;
 	tauri::async_runtime::spawn_blocking(move || scan.levels(&crop))

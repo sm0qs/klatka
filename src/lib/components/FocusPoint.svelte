@@ -47,7 +47,8 @@
 	/>
 	<path
 		class="marker"
-		d="M{point[0] * width - arm} {point[1] * height}H{point[0] * width + arm} M{point[0] * width} {point[1] * height - arm}V{point[1] * height + arm}"
+		d="M{point[0] * width - arm} {point[1] * height}H{point[0] * width + arm} M{point[0] *
+			width} {point[1] * height - arm}V{point[1] * height + arm}"
 	/>
 </svg>
 

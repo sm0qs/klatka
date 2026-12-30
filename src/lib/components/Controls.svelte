@@ -60,13 +60,6 @@
 		>
 			Scan
 		</button>
-		<button
-			class="wide"
-			onclick={app.openCalibration}
-			disabled={!app.calibration || app.scanning || app.ejecting}
-		>
-			Calibrate exposure
-		</button>
 		{#if app.changed.length && app.scans.some(Boolean)}
 			<button
 				class="rescan"
@@ -85,6 +78,13 @@
 			disabled={!app.status?.loaded || app.scanning || app.ejecting}
 		>
 			Eject
+		</button>
+		<button
+			class="wide"
+			onclick={() => (app.adjusting = true)}
+			disabled={!app.adjustable || app.scanning || app.ejecting}
+		>
+			Adjust film base
 		</button>
 		<button class="wide" title="Ctrl+Z / ⌘Z" onclick={() => app.undo()} disabled={!app.canUndo}>
 			Undo

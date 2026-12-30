@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use nkscan::protocol::data::{BoundaryType2, Rect};
 use nkscan::protocol::decode::Samples;
+use nkscan::protocol::window::Channel as Band;
+use nkscan::scan::autoexpose::Exposures;
 use nkscan::scan::boundary::perforation::record_at;
 use nkscan::scan::clean::clean_frame;
 use nkscan::scan::focus::{Focus, Focused};
@@ -16,10 +18,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use super::edges::{self, PHOTO_HEIGHT, PHOTO_LENGTH};
-use super::{
-	CalibrationKey, CalibrationRect, Connection, Crop, Failure, SCANS, Scan, Strip, loaded,
-	luminance, open, rgb_planes,
-};
+use super::{Connection, Crop, Failure, Metered, SCANS, Scan, loaded, luminance, open, rgb_planes};
 
 /// Long enough for a full-resolution pass over the largest window, as nkscan allows.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -27,6 +26,15 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(1800);
 const PICTURE_EDGE: usize = 1600;
 /// How much of a photo's size a suggested crop cuts off each side, so no border remains.
 const CROP_INSET: f64 = 0.003;
+
+/// How much of the film around the middle of a gap is measured, in 4000-dpi pel: a third of a
+/// normal gap.
+const GAP_LENGTH: u32 = 120;
+/// The share of the metered exposure used on negatives. Metering puts the film base at full scale,
+/// where it would clip and its colour couldn't be read.
+const HEADROOM: f64 = 0.9;
+/// The brightest sample of a film base that is surely not clipped.
+const MAX_BASE: u16 = 64200;
 
 /// Whether the running scan is to stop. Checked while image data is read, as the film must not be
 /// stopped mid-move.
@@ -50,46 +58,6 @@ fn checkpoint() -> ControlFlow<()> {
 	}
 }
 
-/// Converts preview shares to scanner coordinates; an empty or invalid selection uses auto-detection.
-fn custom_calibration(calibration: Option<CalibrationRect>, strip: &Strip) -> Option<Rect> {
-	let CalibrationRect {
-		left,
-		top,
-		right,
-		bottom,
-	} = calibration?;
-	if ![left, top, right, bottom]
-		.into_iter()
-		.all(|share| share.is_finite() && (0.0..=1.0).contains(&share))
-		|| left >= right
-		|| top >= bottom
-	{
-		return None;
-	}
-	let columns = &strip.columns;
-	if columns.len() < 2 {
-		return None;
-	}
-	let address_at = |share: f64| {
-		let pos = (share * columns.len() as f64).min((columns.len() - 1) as f64);
-		let from = pos.floor() as usize;
-		let to = pos.ceil() as usize;
-		(columns[from] as f64 + (columns[to] as f64 - columns[from] as f64) * (pos - from as f64))
-			.round() as u32
-	};
-	let (x_start, x_end) = strip.calibration_range;
-	let x_address = |share: f64| {
-		(x_start as f64 + (x_end - x_start) as f64 * share).round() as u32
-	};
-	let rect = Rect {
-		top: address_at(left),
-		left: x_address(top),
-		bottom: address_at(right),
-		right: x_address(bottom),
-	};
-	(rect.top < rect.bottom && rect.left < rect.right).then_some(rect)
-}
-
 /// Scans the full-size windows numbered `frames` (from 0) of `film` at `resolution` dpi, keeping
 /// the scans in [`SCANS`] and sending each one's [`picture`] through `on_scanned`. Answers
 /// warnings.
@@ -98,9 +66,12 @@ fn custom_calibration(calibration: Option<CalibrationRect>, strip: &Strip) -> Op
 /// replaced with one entry for each of `starts`, increasing thumbnail columns. That includes the
 /// windows not scanned, as the unit misplaces the film when the number of entries changes.
 ///
-/// Capture exposures are metered once from an inter-frame gap (or a valid custom calibration area),
-/// then reused for each window. A valid album page keeps that calibration for later strips. Focus
-/// points in `focus` are shares of the picture's width and height.
+/// Negatives are metered once on the gap between photos around the thumbnail column `gap`, which
+/// also gives the film base their colours are counted from. Both are kept for all the strip's scans
+/// with the same `gap`, film type, resolution and `clean`. Slides, whose gaps are nearly black, are
+/// metered on each window instead.
+///
+/// Each window is focused on its point in `focus`, as shares of the picture's width and height.
 ///
 /// With `clean`, infrared is scanned too and dust and scratches it shows are removed.
 pub async fn scan(
@@ -108,13 +79,10 @@ pub async fn scan(
 	starts: &[usize],
 	frames: &[usize],
 	focus: &[(f32, f32)],
-	calibration: Option<CalibrationRect>,
+	gap: Option<usize>,
 	film: Film,
 	resolution: u16,
 	clean: bool,
-	album_prefix: String,
-	page: Option<u32>,
-	film_stock: String,
 	on_scanned: &Channel<InvokeResponseBody>,
 	on_progress: &Channel<Progress>,
 ) -> Result<Vec<String>, Failure> {
@@ -125,7 +93,7 @@ pub async fn scan(
 	if !loaded(session).await? {
 		return Err("No film loaded".into());
 	}
-	let strip = state.strip.as_ref().ok_or(
+	let strip = state.strip.as_mut().ok_or(
 		"The strip has no preview. Save your scans, then eject the strip and insert it again.",
 	)?;
 	let recipe = Recipe::new(session.capabilities(), Some(resolution), 1, false, clean);
@@ -148,77 +116,110 @@ pub async fn scan(
 	let table = BoundaryType2 { frames: entries };
 	session.set_boundaries_type2(&table).await?;
 
-	let custom = custom_calibration(calibration, strip);
-	let prefix = album_prefix.trim();
-	let calibration_key = match page {
-		Some(page)
-			if page <= 999
-				&& !prefix.is_empty()
-				&& !prefix.contains('/')
-				&& !prefix.starts_with('.') =>
-		{
-			Some(CalibrationKey {
-				prefix: prefix.to_owned(),
-				page,
-				stock: film_stock.trim().to_owned(),
-				film,
-				resolution,
-				clean,
-				custom: custom.and(calibration).map(|rect| {
-					(
-						rect.left.to_bits(),
-						rect.top.to_bits(),
-						rect.right.to_bits(),
-						rect.bottom.to_bits(),
-					)
-				}),
-			})
-		}
-		_ => None,
+	let metering = Metering {
+		base_density: (strip.preview_film == film)
+			.then_some(strip.base_density)
+			.flatten(),
+		..Metering::new(film)
 	};
-	let cached = calibration_key.as_ref().and_then(|key| {
-		state
-			.calibration
-			.as_ref()
-			.filter(|(cached, _)| cached == key)
-			.map(|(_, exposures)| exposures.clone())
-	});
-	let exposures = if let Some(cached) = cached {
-		cached
+	let mut samples = Samples::default();
+	let gap = if film.is_negative() {
+		Some(gap.ok_or("Mark a gap beside a photo first, to measure the film base")?)
 	} else {
-		state.calibration = None;
-		let gap = custom.or(strip.calibration_gap).ok_or(
-			"No inter-frame gap was found for exposure calibration; no frame was scanned",
-		)?;
-		let mut metering = Metering {
-			base_density: (strip.preview_film == film)
-				.then_some(strip.base_density)
-				.flatten(),
-			..Metering::new(film)
-		};
-		metering.area = Area::Custom {
-			top: 0.0,
-			left: 0.0,
-			bottom: 1.0,
-			right: 1.0,
-		};
-		let _ = on_progress.send(Progress {
-			frame: frames[0],
-			step: "metering",
-			percent: 0,
-		});
-		let exposures = session
-			.autoexpose_frame_with(gap, &recipe, &metering, |_, _| checkpoint())
-			.await?;
-		if let Some(key) = calibration_key {
-			state.calibration = Some((key, exposures.clone()));
+		None
+	};
+	let shared = match (gap, &strip.metered) {
+		(None, _) => None,
+		(Some(column), Some((of, metered))) if *of == (film, resolution, clean, column) => {
+			Some(metered.clone())
 		}
-		exposures
+		(Some(column), _) => {
+			let middle = *strip
+				.columns
+				.get(column)
+				.ok_or("The film base marker lies outside the strip")?;
+			if strip.light[column] {
+				return Err("There is no film at the film base marker. Adjust the film base to a dark gap beside a photo.".into());
+			}
+			let top = middle.saturating_sub(GAP_LENGTH / 2);
+			let gap = Rect {
+				top,
+				left,
+				bottom: top + GAP_LENGTH,
+				right,
+			};
+			let metering = Metering {
+				area: Area::Custom {
+					top: 0.0,
+					left: 0.25,
+					bottom: 1.0,
+					right: 0.75,
+				},
+				..metering
+			};
+			let _ = on_progress.send(Progress {
+				frame: frames[0],
+				step: "metering",
+				percent: 0,
+			});
+			// A window is only read right when it starts at an entry of the table, whose length must
+			// not change, so the gap takes the place of one until it is measured
+			let entry = record_at(&strip.perforations, optical, gap.top)
+				.ok_or("The film base marker lies outside the strip")?;
+			let mut gap_table = table.clone();
+			let entries = &mut gap_table.frames;
+			let next = entries.partition_point(|frame| frame.top < gap.top);
+			if entries
+				.get(next)
+				.is_some_and(|frame| frame.top < gap.bottom)
+			{
+				// Another entry within the gap would cut its scan short
+				entries[next] = entry;
+				let mut free = gap.bottom;
+				for frame in &mut entries[next + 1..] {
+					if frame.top >= free {
+						break;
+					}
+					*frame = record_at(&strip.perforations, optical, free)
+						.ok_or("The film base marker lies outside the strip")?;
+					free += 1;
+				}
+			} else {
+				gap_table.register(entry);
+			}
+			session.set_boundaries_type2(&gap_table).await?;
+			let exposures = session
+				.autoexpose_frame_with(gap, &recipe, &metering, |_, _| checkpoint())
+				.await?;
+			let exposures = with_headroom(&exposures);
+			let mut windows = recipe.windows(session.capabilities(), gap)?;
+			exposures.apply(&mut windows);
+			let pass = session
+				.scan_pass_with(&windows, SCAN_TIMEOUT, &mut samples, |_| checkpoint())
+				.await?;
+			let base = if pass.complete && pass.blocks > 0 {
+				samples.to_full_scale(pass.layout.sample_bits());
+				let lines = (gap.bottom - gap.top) * u32::from(resolution) / u32::from(optical);
+				film_base(&full(&pass, &samples, resolution)?, lines as usize)
+			} else {
+				None
+			};
+			session.set_boundaries_type2(&table).await?;
+			// Only colours are counted from the base
+			if base.is_none() && film == Film::Negative {
+				return Err(
+					"The film base couldn't be read there, so nothing was scanned. Adjust the film base to another dark gap and scan again."
+						.into(),
+				);
+			}
+			let metered = Metered { exposures, base };
+			strip.metered = Some(((film, resolution, clean, column), metered.clone()));
+			Some(metered)
+		}
 	};
 	let identity = &session.capabilities().identity;
 	let make = identity.vendor.trim().to_owned();
 	let model = identity.product.trim().to_owned();
-	let mut samples = Samples::default();
 	let mut warnings = Vec::new();
 	for (&i, &(across, down)) in frames.iter().zip(focus) {
 		let entry = table.frames.get(i).ok_or("No such frame")?;
@@ -244,6 +245,15 @@ pub async fn scan(
 		if session.focus_frame(area, point).await? == Focused::NotReached {
 			warnings.push(format!("Frame {}: autofocus did not converge", i + 1));
 		}
+		let exposures = match &shared {
+			Some(metered) => metered.exposures.clone(),
+			None => {
+				report("metering", 0);
+				session
+					.autoexpose_frame_with(area, &recipe, &metering, |_, _| checkpoint())
+					.await?
+			}
+		};
 		let mut windows = recipe.windows(session.capabilities(), area)?;
 		exposures.apply(&mut windows);
 		report("scanning", 0);
@@ -283,6 +293,7 @@ pub async fn scan(
 			make: make.clone(),
 			model: model.clone(),
 			time: now(),
+			base: shared.as_ref().and_then(|metered| metered.base),
 			..full(&pass, &samples, resolution)?
 		};
 		let picture = picture(i, &scan, &suggest_crop(&scan));
@@ -290,6 +301,42 @@ pub async fn scan(
 		let _ = on_scanned.send(InvokeResponseBody::Raw(picture));
 	}
 	Ok(warnings)
+}
+
+/// `exposures` with [`HEADROOM`] left in the visible channels.
+fn with_headroom(exposures: &Exposures) -> Exposures {
+	let mut lowered = exposures.clone();
+	for (band, exposure) in exposures.iter() {
+		if band != Band::Infrared {
+			lowered.set(band, (f64::from(exposure) * HEADROOM) as u32);
+		}
+	}
+	lowered
+}
+
+/// The median red, green and blue of the first `lines` columns of a gap's `scan`, over the central
+/// half across the strip. `None` when one is clipped.
+fn film_base(scan: &Scan, lines: usize) -> Option<[u16; 3]> {
+	let columns = scan.width.min(lines.max(1));
+	let rows = scan.height / 4..scan.height - scan.height / 4;
+	let mut channels: [Vec<u16>; 3] = Default::default();
+	for row in rows {
+		for pixel in scan.pixels[3 * row * scan.width..][..3 * columns].chunks_exact(3) {
+			for (channel, &v) in channels.iter_mut().zip(pixel) {
+				channel.push(v);
+			}
+		}
+	}
+	if channels[0].is_empty() {
+		return None;
+	}
+	let base = channels.map(|mut channel| {
+		let middle = channel.len() / 2;
+		*channel.select_nth_unstable(middle).1
+	});
+	base.iter()
+		.all(|v| (1..=MAX_BASE).contains(v))
+		.then_some(base)
 }
 
 fn full(pass: &Pass, samples: &Samples, resolution: u16) -> Result<Scan, Failure> {
@@ -307,6 +354,7 @@ fn full(pass: &Pass, samples: &Samples, resolution: u16) -> Result<Scan, Failure
 		height: image.rows,
 		resolution,
 		pixels,
+		base: None,
 		make: String::new(),
 		model: String::new(),
 		time: String::new(),
@@ -414,6 +462,7 @@ mod tests {
 			height,
 			resolution: 100,
 			pixels,
+			base: None,
 			make: String::new(),
 			model: String::new(),
 			time: String::new(),

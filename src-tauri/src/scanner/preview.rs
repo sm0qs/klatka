@@ -1,6 +1,5 @@
 use std::ops::ControlFlow;
 
-use nkscan::protocol::data::Rect;
 use nkscan::protocol::decode::Samples;
 use nkscan::scan::framing;
 use nkscan::scan::profile::Film;
@@ -11,13 +10,17 @@ use super::{Connection, Failure, SCANS, Strip, loaded, luminance, open, rgb_plan
 /// From a detected frame's top, which lies at the end of the photo before it, to the middle of
 /// the gap between the photos, in 4000-dpi pel.
 const GAP_OFFSET: u32 = 180;
+/// The share of full scale all three channels reach where bare light passes beside the film.
+const BARE_LIGHT: f64 = 0.98;
+/// The greatest difference in mean ln(luma) between the columns of a gap.
+const EVEN: f64 = 0.1;
 /// How far from where a frame's photo is expected its edges are searched, in millimetres.
 const SEARCH: f64 = 3.0;
 
 /// Runs frame discovery on the loaded strip and answers its thumbnail with a scan window for
 /// each frame found, little-endian: width, height, window length in columns and window count (u32),
-/// each window's first column (u32), the calibration-area presence flag and four preview shares,
-/// then raw 16-bit RGB pixels row by row, the strip running left to right.
+/// each window's first column (u32), the column to measure the film base at or `u32::MAX` (u32), then
+/// raw 16-bit RGB pixels row by row, the strip running left to right.
 pub async fn preview(state: &mut Connection, film: Film) -> Result<Vec<u8>, Failure> {
 	state.strip = None;
 	SCANS.lock().unwrap().clear();
@@ -42,11 +45,6 @@ pub async fn preview(state: &mut Connection, film: Film) -> Result<Vec<u8>, Fail
 	let image = pass.image(&samples)?;
 	let planes = rgb_planes(pass)?;
 
-	let calibration_gap = find_calibration_gap(&discovery.frames);
-	let x_axis = &session.capabilities().address.x_axis;
-	let calibration_range = (x_axis.address_range.start, x_axis.address_range.start + x_axis.boundary);
-	let calibration_shares = calibration_gap
-		.and_then(|gap| preview_calibration(gap, &columns, calibration_range));
 	let boundary = session.capabilities().address.y_axis.boundary;
 	let column = |y: u32| columns.partition_point(|&c| c < y);
 	let tops = discovery.frames.iter().map(|f| f.top + GAP_OFFSET);
@@ -73,15 +71,21 @@ pub async fn preview(state: &mut Connection, film: Film) -> Result<Vec<u8>, Fail
 		end = *start;
 	}
 
-	let mut out = Vec::with_capacity(16 + starts.len() * 4 + image.rows * image.cols * 6);
+	let (darkest, _) = edges::profiles(image.cols, image.rows, |col, row| {
+		let at = row * image.stride + col;
+		let [r, g, b] = planes.map(|p| image.colors[p][at]);
+		r.min(g).min(b)
+	});
+	let limit = (BARE_LIGHT * f64::from(u16::MAX)).ln();
+	let light: Vec<bool> = darkest.iter().map(|&v| v >= limit).collect();
+	let gap = find_gap(&profile, &light, &starts, length).map_or(u32::MAX, |column| column as u32);
+
+	let mut out = Vec::with_capacity(20 + starts.len() * 4 + image.rows * image.cols * 6);
 	let header = [image.cols, image.rows, length, starts.len()];
 	for value in header.into_iter().chain(starts) {
 		out.extend_from_slice(&(value as u32).to_le_bytes());
 	}
-	out.extend_from_slice(&(if calibration_shares.is_some() { 1u32 } else { 0 }).to_le_bytes());
-	for share in calibration_shares.unwrap_or([0.0; 4]) {
-		out.extend_from_slice(&share.to_le_bytes());
-	}
+	out.extend_from_slice(&gap.to_le_bytes());
 	for row in 0..image.rows {
 		for col in 0..image.cols {
 			for p in planes {
@@ -94,53 +98,31 @@ pub async fn preview(state: &mut Connection, film: Film) -> Result<Vec<u8>, Fail
 		perforations,
 		base_density: discovery.base_density,
 		preview_film: film,
-		calibration_gap,
-		calibration_range,
+		light,
+		metered: None,
 	});
 	Ok(out)
 }
 
-/// Projects the detected scanner-area rectangle into shares of the strip preview.
-fn preview_calibration(
-	gap: Rect,
-	columns: &[u32],
-	(x_start, x_end): (u32, u32),
-) -> Option<[f32; 4]> {
-	if columns.len() < 2 || x_start >= x_end {
-		return None;
-	}
-	let column = |address: u32| {
-		(columns.partition_point(|&value| value < address) as f64 / columns.len() as f64)
-			.clamp(0.0, 1.0) as f32
+/// The column with the clearest film beside a photo. Every window of `length` columns starts and ends
+/// in the middle of a gap, also when it holds the strip's only photo. On a negative nothing is
+/// brighter than clear film but bare `light`, so neither photos nor fogged film are taken.
+fn find_gap(profile: &[f64], light: &[bool], starts: &[usize], length: usize) -> Option<usize> {
+	let film = |&column: &usize| {
+		// The columns around are measured too, so they must be alike
+		if column < 2 || column + 2 >= profile.len() {
+			return false;
+		}
+		let around = &profile[column - 2..=column + 2];
+		let least = around.iter().copied().fold(f64::MAX, f64::min);
+		let most = around.iter().copied().fold(f64::MIN, f64::max);
+		most - least < EVEN && !light[column - 2..=column + 2].contains(&true)
 	};
-	let row = |address: u32| {
-		((address.saturating_sub(x_start)) as f64 / (x_end - x_start) as f64).clamp(0.0, 1.0)
-			as f32
-	};
-	let shares = [column(gap.top), row(gap.left), column(gap.bottom), row(gap.right)];
-	(shares[0] < shares[2] && shares[1] < shares[3]).then_some(shares)
-}
-
-/// The middle half of the widest inter-frame gap, where no photographed scene lies.
-fn find_calibration_gap(frames: &[Rect]) -> Option<Rect> {
-	let mut frames = frames.to_vec();
-	frames.sort_by_key(|frame| frame.top);
-	frames
-		.windows(2)
-		.filter_map(|pair| {
-			let (top, bottom) = (pair[0].bottom, pair[1].top);
-			let (left, right) = (pair[0].left.max(pair[1].left), pair[0].right.min(pair[1].right));
-			let gap = bottom.checked_sub(top)?;
-			let inset = gap / 4;
-			let (top, bottom) = (top + inset, bottom - inset);
-			(top < bottom && left < right).then_some(Rect {
-				top,
-				left,
-				bottom,
-				right,
-			})
-		})
-		.max_by_key(|gap| gap.bottom - gap.top)
+	starts
+		.iter()
+		.flat_map(|&start| [start, start + length])
+		.filter(film)
+		.max_by(|&a, &b| profile[a].total_cmp(&profile[b]))
 }
 
 /// Where the windows of `length` columns go: each is centred on the photo of `photo` columns found
@@ -179,36 +161,16 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn finds_the_middle_of_the_widest_inter_frame_gap() {
-		let frames = [
-			Rect {
-				top: 300,
-				left: 10,
-				bottom: 400,
-				right: 90,
-			},
-			Rect {
-				top: 0,
-				left: 0,
-				bottom: 100,
-				right: 100,
-			},
-			Rect {
-				top: 120,
-				left: 5,
-				bottom: 220,
-				right: 95,
-			},
-		];
-		assert_eq!(
-			find_calibration_gap(&frames),
-			Some(Rect {
-				top: 240,
-				left: 10,
-				bottom: 280,
-				right: 90,
-			})
-		);
+	fn finds_clear_film_beside_the_only_photo() {
+		let mut profile = [9.0; 40];
+		// Fogged film before the photo, clear film after it
+		profile[18..=22].fill(8.0);
+		profile[28..=32].fill(10.5);
+		let mut light = [false; 40];
+		assert_eq!(find_gap(&profile, &light, &[20], 10), Some(30));
+		// The film was cut right after the photo
+		light[31..].fill(true);
+		assert_eq!(find_gap(&profile, &light, &[20], 10), Some(20));
 	}
 
 	#[test]
